@@ -44,8 +44,66 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd(), replayCmd())
 	return root
+}
+
+func replayCmd() *cobra.Command {
+	var dbPath, into string
+	var verify, force bool
+	cmd := &cobra.Command{
+		Use:   "replay",
+		Short: "Replay recorded decisions into a fresh database",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			src, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer src.Close()
+
+			if _, err := os.Stat(into); err == nil && !force {
+				return fmt.Errorf("target %q already exists; pass --force to overwrite", into)
+			}
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = os.Remove(into + suffix)
+			}
+
+			dst, err := store.Open(into)
+			if err != nil {
+				return err
+			}
+			defer dst.Close()
+			if err := store.Seed(dst); err != nil {
+				return err
+			}
+
+			deps := &sim.Deps{Store: dst, Embedder: embed.NewHash(64)}
+			replayed, err := sim.Replay(cmd.Context(), src, dst, deps)
+			if err != nil {
+				return err
+			}
+			original, err := sim.LoadDecisions(src, 100000)
+			if err != nil {
+				return err
+			}
+
+			fmt.Printf("replay: decisions=%d actions=%d\n",
+				len(replayed), len(sim.FlattenDecisions(replayed)))
+
+			if verify {
+				if err := sim.CompareDecisions(original, replayed); err != nil {
+					return err
+				}
+				fmt.Println("replay: verified identical action sequence")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "source sqlite path with recorded decisions")
+	cmd.Flags().StringVar(&into, "into", "data/replay.db", "target sqlite path (created fresh)")
+	cmd.Flags().BoolVar(&verify, "verify", true, "compare the replay against the recorded run")
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite the target if it exists")
+	return cmd
 }
 
 func buildMediaChain(localCmd string) media.Chain {

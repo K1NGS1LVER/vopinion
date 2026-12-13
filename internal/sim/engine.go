@@ -178,6 +178,9 @@ func (e *Engine) Step(ctx context.Context) (StepResult, error) {
 		}
 		res.Turns++
 		res.Actions += acted
+		if err := RecordDecision(e.Store, buildDecisionEvent(tick, spec.Handle, result)); err != nil {
+			res.Errors++
+		}
 		e.Sched.Reschedule(spec, tick, acted > 0)
 	}
 

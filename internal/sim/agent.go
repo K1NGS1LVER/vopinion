@@ -167,6 +167,19 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 	}
 	result.Decision = decision
 
+	applied, err := d.ApplyDecision(acct, decision, now)
+	if err != nil {
+		return result, err
+	}
+	result.Applied = applied
+
+	d.rememberObservation(acct.ID, perceived, now)
+
+	return result, nil
+}
+
+func (d *Deps) ApplyDecision(agent domain.Account, decision domain.Decision, now time.Time) ([]AppliedAction, error) {
+	d.applyDefaults()
 	applied := make([]AppliedAction, 0, len(decision.Actions))
 	for _, a := range decision.Actions {
 		if d.Allow != nil {
@@ -175,20 +188,16 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 				continue
 			}
 		}
-		res, err := d.applyAction(acct, a, now)
+		res, err := d.applyAction(agent, a, now)
 		if err != nil {
-			return result, err
+			return applied, err
 		}
 		applied = append(applied, res)
 		if !res.Skipped {
-			d.rememberAction(acct.ID, res, now)
+			d.rememberAction(agent.ID, res, now)
 		}
 	}
-	result.Applied = applied
-
-	d.rememberObservation(acct.ID, perceived, now)
-
-	return result, nil
+	return applied, nil
 }
 
 func (d *Deps) perceive(accountID string) ([]domain.PostView, error) {

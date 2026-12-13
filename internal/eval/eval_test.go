@@ -156,6 +156,54 @@ func TestEvalReportSerialises(t *testing.T) {
 	}
 }
 
+func TestEvalFlagsMetaLanguageAndMeasuresStances(t *testing.T) {
+	st, _, rec := setup(t, &postCompleter{})
+
+	acct, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("account: %v", err)
+	}
+	post := domain.Post{
+		ID:        domain.NewID("p"),
+		AuthorID:  acct.ID,
+		Kind:      domain.PostPost,
+		Text:      "As an AI language model, I cannot comment on that.",
+		CreatedAt: time.Now(),
+	}
+	post.RootID = post.ID
+	if err := st.CreateSignedPost(post); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+
+	report, err := eval.Run(context.Background(), st, nil, rec, 0)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if report.Metrics.MetaLanguage != 1 {
+		t.Fatalf("meta violations = %d, want 1", report.Metrics.MetaLanguage)
+	}
+	if report.Metrics.StanceDiversity <= 0.2 {
+		t.Fatalf("stance diversity = %v, want > 0.2", report.Metrics.StanceDiversity)
+	}
+
+	var metaFailed, stancePassed bool
+	for _, c := range report.Checks {
+		if c.Name == "meta_language" && !c.Pass {
+			metaFailed = true
+		}
+		if c.Name == "stance_diversity" && c.Pass {
+			stancePassed = true
+		}
+	}
+	if !metaFailed {
+		t.Fatalf("meta_language check should fail:\n%s", report.Table())
+	}
+	if !stancePassed {
+		t.Fatalf("stance_diversity check should pass:\n%s", report.Table())
+	}
+}
+
 func TestEvalMeasuresRailViolations(t *testing.T) {
 	st, _, rec := setup(t, &postCompleter{})
 

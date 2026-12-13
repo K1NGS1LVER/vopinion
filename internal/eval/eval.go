@@ -39,6 +39,8 @@ type Metrics struct {
 	JSONValidity       float64 `json:"json_validity"`
 	ReplyConcentration float64 `json:"reply_concentration"`
 	TokensPerTurn      float64 `json:"tokens_per_turn"`
+	MetaLanguage       int     `json:"meta_language"`
+	StanceDiversity    float64 `json:"stance_diversity"`
 }
 
 type Check struct {
@@ -161,6 +163,18 @@ func Run(ctx context.Context, st *store.Store, engine *sim.Engine, rec *Recorder
 		m.TokensPerTurn = float64(tokIn+tokOut) / float64(m.Turns)
 	}
 
+	posts, err := st.Timeline(500)
+	if err != nil {
+		return Report{}, err
+	}
+	m.MetaLanguage = metaViolations(posts)
+
+	stances, err := st.AgentStances()
+	if err != nil {
+		return Report{}, err
+	}
+	m.StanceDiversity = stanceDiversity(stances)
+
 	report := Report{Metrics: m, Checks: checks(m)}
 	report.Pass = true
 	for _, c := range report.Checks {
@@ -201,6 +215,8 @@ func checks(m Metrics) []Check {
 	add("max_reply_depth", float64(m.MaxDepth), "<=", 4, "")
 	add("text_diversity", m.TextDiversity, ">=", 0.60, "")
 	add("reply_concentration", m.ReplyConcentration, "<=", 0.50, "")
+	add("meta_language", float64(m.MetaLanguage), "==", 0, "")
+	add("stance_diversity", m.StanceDiversity, ">=", 0.20, "")
 	if m.Turns > 0 {
 		add("tokens_per_turn", m.TokensPerTurn, "<=", 2500, "")
 	}
