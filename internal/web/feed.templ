@@ -56,6 +56,9 @@ templ PostCard(p domain.PostView) {
 			<span class="age">{ age(p.CreatedAt) }</span>
 		</div>
 		<p class="text">{ p.Text }</p>
+		if p.MediaID != "" {
+			<img class="media" src={ "/api/media/" + p.MediaID + "/raw" } alt="" loading="lazy"/>
+		}
 		<div class="counts">
 			<span>♥ { p.LikeCount }</span>
 			<span>↺ { p.RepostCount }</span>

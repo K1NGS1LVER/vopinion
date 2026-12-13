@@ -141,6 +141,23 @@ MCP_INIT="$(curl -s -X POST "$BASE/mcp" \
 printf '%s' "$MCP_INIT" | grep -q '"result"' || fail "mcp initialize failed: $MCP_INIT"
 pass "digest + openapi + mcp handshake"
 
+echo "== e2e: media =="
+MEDIA_ID="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \
+  -d '{"text":"e2e art","media_prompt":"a quiet street at night"}' \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin)["media_id"])')"
+[ -n "$MEDIA_ID" ] || fail "post had no media_id"
+MEDIA_STATUS="pending"
+for _ in $(seq 1 100); do
+  MEDIA_STATUS="$(curl -sf "$BASE/api/media/$MEDIA_ID" \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])')"
+  [ "$MEDIA_STATUS" = "ready" ] && break
+  [ "$MEDIA_STATUS" = "failed" ] && fail "media generation failed"
+  sleep 0.05
+done
+[ "$MEDIA_STATUS" = "ready" ] || fail "media status stuck at $MEDIA_STATUS"
+curl -sf "$BASE/api/media/$MEDIA_ID/raw" | head -c 4 | grep -q "<svg" || fail "media raw is not an svg"
+pass "media generated via library tier"
+
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"
 curl -sfN --max-time 4 "$BASE/api/events" >"$SSE_OUT" 2>/dev/null &

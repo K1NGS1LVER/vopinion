@@ -9,11 +9,14 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"vopinion/internal/domain"
+	"vopinion/internal/media"
 )
 
 type postRequest struct {
-	Text     string `json:"text"`
-	ParentID string `json:"parent_id"`
+	Text        string `json:"text"`
+	ParentID    string `json:"parent_id"`
+	MediaPrompt string `json:"media_prompt"`
+	MediaAlt    string `json:"media_alt"`
 }
 
 func (s *Server) actorFor(w http.ResponseWriter, r *http.Request) (domain.Account, bool) {
@@ -95,9 +98,27 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var job media.Job
+	if req.MediaPrompt != "" && s.opts.Media != nil {
+		m := domain.Media{
+			ID:        domain.NewID("md"),
+			Prompt:    req.MediaPrompt,
+			Alt:       req.MediaAlt,
+			Status:    domain.MediaPending,
+			CreatedAt: now,
+		}
+		if err := s.st.CreateMedia(m); err == nil {
+			post.MediaID = m.ID
+			job = media.Job{MediaID: m.ID, PostID: post.ID, Prompt: m.Prompt, Alt: m.Alt}
+		}
+	}
+
 	if err := s.st.CreateSignedPost(post); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if job.MediaID != "" && s.opts.Media != nil {
+		s.opts.Media.Enqueue(job)
 	}
 	if post.Kind == domain.PostReply {
 		if err := s.st.IncrementPostCount(post.ParentID, "reply_count"); err != nil {

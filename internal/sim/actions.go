@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vopinion/internal/domain"
+	"vopinion/internal/media"
 )
 
 func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time) (AppliedAction, error) {
@@ -34,8 +35,27 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			CreatedAt: now,
 		}
 		post.RootID = post.ID
+
+		var job media.Job
+		if a.Media != nil && a.Media.Prompt != "" && d.Media != nil {
+			m := domain.Media{
+				ID:        domain.NewID("md"),
+				Prompt:    clampText(a.Media.Prompt),
+				Alt:       clampText(a.Media.Alt),
+				Status:    domain.MediaPending,
+				CreatedAt: now,
+			}
+			if err := d.Store.CreateMedia(m); err == nil {
+				post.MediaID = m.ID
+				job = media.Job{MediaID: m.ID, PostID: post.ID, Prompt: m.Prompt, Alt: m.Alt}
+			}
+		}
+
 		if err := d.Store.CreateSignedPost(post); err != nil {
 			return out, fmt.Errorf("sim: create post: %w", err)
+		}
+		if job.MediaID != "" {
+			d.Media.Enqueue(job)
 		}
 		out.PostID = post.ID
 		out.Summary = "posted: " + text

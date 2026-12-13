@@ -23,6 +23,7 @@ import (
 	"vopinion/internal/eval"
 	"vopinion/internal/llm"
 	"vopinion/internal/mcp"
+	"vopinion/internal/media"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
 	"vopinion/internal/tui"
@@ -45,6 +46,21 @@ func rootCmd() *cobra.Command {
 	}
 	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd())
 	return root
+}
+
+func buildMediaChain(localCmd string) media.Chain {
+	var chain media.Chain
+	if localCmd != "" {
+		chain = append(chain, media.Command{Bin: "/bin/sh", Args: []string{"-c", localCmd}})
+	}
+	if id, token := os.Getenv("CLOUDFLARE_ACCOUNT_ID"), os.Getenv("CLOUDFLARE_API_TOKEN"); id != "" && token != "" {
+		chain = append(chain, media.Cloudflare{AccountID: id, Token: token})
+	}
+	if key := os.Getenv("TOGETHER_API_KEY"); key != "" {
+		chain = append(chain, media.Together{APIKey: key})
+	}
+	chain = append(chain, media.Library{})
+	return chain
 }
 
 func mcpCmd() *cobra.Command {
@@ -319,10 +335,18 @@ func runCmd() *cobra.Command {
 				return err
 			}
 
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			queue := media.NewQueue(st, buildMediaChain(""), "media/generated")
+			queue.Start(ctx, 1)
+			defer queue.Close()
+
 			engine, err := sim.NewEngine(st, &sim.Deps{
 				Store:    st,
 				LLM:      pool,
 				Embedder: embed.NewOllama("", ""),
+				Media:    queue,
 			}, sim.EngineOptions{
 				Seed:              state.RNGSeed,
 				TickDuration:      tickDur,
@@ -332,9 +356,6 @@ func runCmd() *cobra.Command {
 				return err
 			}
 			engine.SetSpeed(speed)
-
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 
 			fmt.Printf("sim: agents=%d providers=%v tick=%s speed=%.2f\n",
 				engine.Agents(), pool.Providers(), tickDur, engine.Speed())
@@ -472,7 +493,7 @@ func turnCmd() *cobra.Command {
 }
 
 func serveCmd() *cobra.Command {
-	var addr, dbPath string
+	var addr, dbPath, mediaLocal string
 	var seed, strict, withWeb bool
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -503,16 +524,38 @@ func serveCmd() *cobra.Command {
 			fmt.Printf("  posts:    %d\n", posts)
 			fmt.Printf("  sim:      tick=%d running=%v seed=%d\n", sim.Tick, sim.Running, sim.RNGSeed)
 			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
-			apiHandler := api.NewWithOptions(st, api.Options{StrictAuth: strict})
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			queue := media.NewQueue(st, buildMediaChain(mediaLocal), "media/generated")
+			queue.Start(ctx, 1)
+			defer queue.Close()
+
+			apiHandler := api.NewWithOptions(st, api.Options{StrictAuth: strict, Media: queue})
+
+			var handler http.Handler = apiHandler
 			if withWeb {
 				mux := http.NewServeMux()
 				mux.Handle("/api/", apiHandler)
 				mux.Handle("/healthz", apiHandler)
 				mux.Handle("/", web.New(st))
 				mux.Handle("/mcp", mcp.HTTPHandler(st, "dan"))
-				return http.ListenAndServe(addr, mux)
+				handler = mux
 			}
-			return http.ListenAndServe(addr, apiHandler)
+
+			server := &http.Server{Addr: addr, Handler: handler}
+			go func() {
+				<-ctx.Done()
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = server.Shutdown(shutdownCtx)
+			}()
+
+			err = server.ListenAndServe()
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":8080", "listen address")
@@ -520,6 +563,7 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&seed, "seed", true, "seed demo accounts and posts if the database is empty")
 	cmd.Flags().BoolVar(&strict, "strict-auth", false, "require a session or bearer token for writes")
 	cmd.Flags().BoolVar(&withWeb, "web", true, "serve the HTML interface at /")
+	cmd.Flags().StringVar(&mediaLocal, "media-local-cmd", "", "optional local image command using {prompt} and {out}")
 	return cmd
 }
 

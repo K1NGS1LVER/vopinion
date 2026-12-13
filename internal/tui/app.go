@@ -376,6 +376,9 @@ func (m Model) renderPosts(b *strings.Builder, posts []Post, width int) {
 			marker, p.Author.Handle, p.Author.Kind, age(p.CreatedAt),
 			p.LikeCount, p.RepostCount, p.ReplyCount, kind)
 		fmt.Fprintf(b, "    %s\n", clip(p.Text, width-6))
+		if p.MediaID != "" {
+			b.WriteString("    🖼 image\n")
+		}
 	}
 }
 

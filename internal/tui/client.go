@@ -19,6 +19,7 @@ type Post struct {
 	Kind        string    `json:"kind"`
 	Text        string    `json:"text"`
 	ParentID    string    `json:"parent_id"`
+	MediaID     string    `json:"media_id"`
 	CreatedAt   time.Time `json:"created_at"`
 	LikeCount   int       `json:"like_count"`
 	ReplyCount  int       `json:"reply_count"`

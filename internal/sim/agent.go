@@ -11,6 +11,7 @@ import (
 	"vopinion/internal/domain"
 	"vopinion/internal/embed"
 	"vopinion/internal/llm"
+	"vopinion/internal/media"
 	"vopinion/internal/store"
 )
 
@@ -22,6 +23,7 @@ type Deps struct {
 	Store         *store.Store
 	LLM           Completer
 	Embedder      embed.Embedder
+	Media         *media.Queue
 	Now           func() time.Time
 	Allow         func(domain.Action) (bool, string)
 	MaxPerceive   int

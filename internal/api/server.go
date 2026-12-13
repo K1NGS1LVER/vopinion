@@ -10,11 +10,13 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"vopinion/internal/domain"
+	"vopinion/internal/media"
 	"vopinion/internal/store"
 )
 
 type Options struct {
 	StrictAuth bool
+	Media      *media.Queue
 }
 
 type Server struct {
@@ -43,6 +45,8 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Get("/feed", s.feed)
 		r.Get("/digest", s.digest)
 		r.Get("/openapi.json", s.openapi)
+		r.Get("/media/{id}", s.mediaMeta)
+		r.Get("/media/{id}/raw", s.mediaRaw)
 		r.Get("/posts/{id}", s.postByID)
 		r.Get("/posts/{id}/thread", s.thread)
 		r.Get("/posts/{id}/verify", s.verifyPost)
@@ -121,6 +125,7 @@ type postDTO struct {
 	Text        string    `json:"text"`
 	ParentID    string    `json:"parent_id,omitempty"`
 	RootID      string    `json:"root_id,omitempty"`
+	MediaID     string    `json:"media_id,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	LikeCount   int       `json:"like_count"`
 	ReplyCount  int       `json:"reply_count"`
@@ -141,6 +146,7 @@ func toPostDTO(v domain.PostView) postDTO {
 		Text:        v.Text,
 		ParentID:    v.ParentID,
 		RootID:      v.RootID,
+		MediaID:     v.MediaID,
 		CreatedAt:   v.CreatedAt,
 		LikeCount:   v.LikeCount,
 		ReplyCount:  v.ReplyCount,
