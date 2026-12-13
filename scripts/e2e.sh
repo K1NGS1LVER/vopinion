@@ -73,5 +73,41 @@ check "timeline newest"   "$BASE/api/timeline"             "all(datetime.datetim
 check "sim seed"          "$BASE/api/sim"                  "d['RNGSeed']==42 and d['Running']==False"
 check "limit clamped"     "$BASE/api/timeline?limit=9999"  "d['count']==3"
 check "bad limit ignored" "$BASE/api/timeline?limit=abc"   "d['count']==3"
+check "feed ranked"       "$BASE/api/feed?limit=5"         "d['count']>0 and d['strategy']=='mixed' and all('score' in p and 'recency' in p['parts'] for p in d['posts'])"
+check "feed strategy"     "$BASE/api/feed?strategy=hot"    "d['strategy']=='hot'"
+check "profile"           "$BASE/api/accounts/mayachen"    "d['account']['handle']=='mayachen' and d['stats']['posts']>=1"
+check "thread"            "$BASE/api/posts/$(curl -sf "$BASE/api/timeline?limit=1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["posts"][0]["id"])')/thread" "d['count']>=1"
+
+echo "== e2e: writes =="
+CREATED="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \
+  -d '{"text":"e2e hello"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')" \
+  || fail "create post failed"
+[ -n "$CREATED" ] || fail "create post returned no id"
+pass "created post $CREATED"
+
+curl -sf -X POST "$BASE/api/posts/$CREATED/like?as=mayachen" >/dev/null || fail "like failed"
+pass "liked post"
+
+status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/posts/$CREATED/like?as=mayachen")"
+[ "$status" = "409" ] || fail "duplicate like returned $status, want 409"
+pass "duplicate like rejected"
+
+check "post visible" "$BASE/api/timeline?limit=10" "any(p['text']=='e2e hello' for p in d['posts'])"
+
+echo "== e2e: sse =="
+SSE_OUT="$WORK/sse.log"
+curl -sfN --max-time 4 "$BASE/api/events" >"$SSE_OUT" 2>/dev/null &
+SSE_PID=$!
+sleep 0.6
+curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \
+  -d '{"text":"sse hello"}' >/dev/null || fail "sse post failed"
+for _ in $(seq 1 40); do
+  grep -q "sse hello" "$SSE_OUT" && break
+  sleep 0.1
+done
+grep -q "event: post" "$SSE_OUT" || fail "no SSE event: $(cat "$SSE_OUT")"
+grep -q "sse hello" "$SSE_OUT" || fail "SSE event missing payload: $(cat "$SSE_OUT")"
+wait "$SSE_PID" 2>/dev/null || true
+pass "sse delivered post event"
 
 echo "== e2e: PASS =="

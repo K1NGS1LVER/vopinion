@@ -1,0 +1,161 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"vopinion/internal/domain"
+	"vopinion/internal/sim"
+)
+
+type scoredPostDTO struct {
+	postDTO
+	Score float64            `json:"score"`
+	Parts map[string]float64 `json:"parts,omitempty"`
+}
+
+func (s *Server) feed(w http.ResponseWriter, r *http.Request) {
+	strategy := r.URL.Query().Get("strategy")
+	recsys, err := sim.NewRecsys(strategy)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	limit := 20
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 100 {
+			limit = n
+		}
+	}
+
+	viewerHandle := r.URL.Query().Get("viewer")
+	if viewerHandle == "" {
+		viewerHandle = "dan"
+	}
+	viewer, err := s.st.AccountByHandle(viewerHandle)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown viewer "+viewerHandle)
+		return
+	}
+
+	posts, err := s.st.Timeline(500)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	following, err := s.st.FollowingSet(viewer.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	affinity, err := s.st.AffinityMap(viewer.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	persona, err := s.st.PersonaByAccount(viewer.ID)
+	if err != nil {
+		persona = domain.Persona{AccountID: viewer.ID}
+	}
+
+	ranked := recsys.Rank(posts, sim.RankContext{
+		ViewerID:  viewer.ID,
+		Following: following,
+		Affinity:  affinity,
+		Persona:   persona,
+		Now:       time.Now(),
+		Limit:     limit,
+		Seed:      42,
+	})
+
+	out := make([]scoredPostDTO, 0, len(ranked))
+	for _, sp := range ranked {
+		out = append(out, scoredPostDTO{
+			postDTO: toPostDTO(sp.Post),
+			Score:   sp.Score,
+			Parts:   sp.Parts,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"strategy": recsys.Name(),
+		"viewer":   viewer.Handle,
+		"count":    len(out),
+		"posts":    out,
+	})
+}
+
+func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	post, err := s.st.PostByID(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown post")
+		return
+	}
+	rootID := post.RootID
+	if rootID == "" {
+		rootID = post.ID
+	}
+	posts, err := s.st.Thread(rootID, 200)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]postDTO, 0, len(posts))
+	for _, p := range posts {
+		out = append(out, toPostDTO(p))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"root_id": rootID,
+		"count":   len(out),
+		"posts":   out,
+	})
+}
+
+func (s *Server) postByID(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.PostByID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown post")
+		return
+	}
+	writeJSON(w, http.StatusOK, toPostDTO(v))
+}
+
+type statsDTO struct {
+	Posts     int `json:"posts"`
+	Followers int `json:"followers"`
+	Following int `json:"following"`
+}
+
+func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
+	handle := chi.URLParam(r, "handle")
+	acct, err := s.st.AccountByHandle(handle)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown account")
+		return
+	}
+	posts, err := s.st.PostsByAuthor(acct.ID, 50)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	postCount, followers, following, err := s.st.AccountStats(acct.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]postDTO, 0, len(posts))
+	for _, p := range posts {
+		out = append(out, toPostDTO(p))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account": toAccountDTO(acct),
+		"stats":   statsDTO{Posts: postCount, Followers: followers, Following: following},
+		"posts":   out,
+	})
+}

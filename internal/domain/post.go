@@ -31,6 +31,7 @@ type Post struct {
 
 type PostView struct {
 	Post
+	RowID       int64
 	Handle      string
 	DisplayName string
 	AccountKind AccountKind

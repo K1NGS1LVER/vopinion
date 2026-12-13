@@ -35,7 +35,7 @@ func (s *Store) CreatePost(p domain.Post) error {
 const postCols = `p.id, p.author_id, p.parent_id, p.root_id, p.kind, p.text, p.media_id,
                   p.quoted_id, p.tick, p.created_at, p.embedding, p.sig,
                   p.like_count, p.reply_count, p.repost_count,
-                  a.handle, a.display_name, a.kind`
+                  a.handle, a.display_name, a.kind, p.rowid`
 
 func scanPostView(sc interface{ Scan(...any) error }) (domain.PostView, error) {
 	var (
@@ -47,7 +47,7 @@ func scanPostView(sc interface{ Scan(...any) error }) (domain.PostView, error) {
 	)
 	if err := sc.Scan(&v.ID, &v.AuthorID, &parent, &root, &kind, &v.Text, &media,
 		&quoted, &v.Tick, &ts, &emb, &v.Sig, &v.LikeCount, &v.ReplyCount,
-		&v.RepostCount, &v.Handle, &v.DisplayName, &accKind); err != nil {
+		&v.RepostCount, &v.Handle, &v.DisplayName, &accKind, &v.RowID); err != nil {
 		return domain.PostView{}, err
 	}
 	v.ParentID = parent.String

@@ -24,8 +24,16 @@ func New(st *store.Store) http.Handler {
 	r.Get("/healthz", s.health)
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/accounts", s.accounts)
+		r.Get("/accounts/{handle}", s.profile)
 		r.Get("/timeline", s.timeline)
+		r.Get("/feed", s.feed)
+		r.Get("/posts/{id}", s.postByID)
+		r.Get("/posts/{id}/thread", s.thread)
+		r.Get("/events", s.events)
 		r.Get("/sim", s.sim)
+		r.Post("/posts", s.createPost)
+		r.Post("/posts/{id}/like", s.likePost)
+		r.Post("/accounts/{handle}/follow", s.follow)
 	})
 	return r
 }
@@ -88,6 +96,7 @@ type authorDTO struct {
 
 type postDTO struct {
 	ID          string    `json:"id"`
+	RowID       int64     `json:"row_id"`
 	Author      authorDTO `json:"author"`
 	Kind        string    `json:"kind"`
 	Text        string    `json:"text"`
@@ -101,7 +110,8 @@ type postDTO struct {
 
 func toPostDTO(v domain.PostView) postDTO {
 	return postDTO{
-		ID: v.ID,
+		ID:    v.ID,
+		RowID: v.RowID,
 		Author: authorDTO{
 			ID:          v.AuthorID,
 			Handle:      v.Handle,
