@@ -25,7 +25,7 @@ func (s *Store) PostsByAuthors(authorIDs []string, limit int) ([]domain.PostView
 	rows, err := s.db.Query(`SELECT `+postCols+`
 		FROM posts p JOIN accounts a ON a.id = p.author_id
 		WHERE p.author_id IN (`+strings.Join(placeholders, ",")+`)
-		ORDER BY p.created_at DESC, p.id DESC LIMIT ?`, args...)
+		ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (s *Store) MentionsOf(accountID string, limit int) ([]domain.PostView, erro
 		JOIN accounts a ON a.id = p.author_id
 		JOIN posts parent ON parent.id = p.parent_id
 		WHERE parent.author_id = ? AND p.author_id != ?
-		ORDER BY p.created_at DESC, p.id DESC LIMIT ?`, accountID, accountID, limit)
+		ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?`, accountID, accountID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (s *Store) Trending(limit int) ([]domain.PostView, error) {
 		FROM posts p JOIN accounts a ON a.id = p.author_id
 		WHERE p.kind IN ('post', 'quote')
 		ORDER BY (p.like_count * 2 + p.reply_count * 3 + p.repost_count * 4) DESC,
-		         p.created_at DESC, p.id DESC
+		         p.created_at DESC, p.rowid DESC
 		LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

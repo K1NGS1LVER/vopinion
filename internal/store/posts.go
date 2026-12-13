@@ -92,7 +92,7 @@ func (s *Store) Timeline(limit int) ([]domain.PostView, error) {
 	}
 	rows, err := s.db.Query(`SELECT `+postCols+`
 		FROM posts p JOIN accounts a ON a.id = p.author_id
-		ORDER BY p.created_at DESC, p.id DESC LIMIT ?`, limit)
+		ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

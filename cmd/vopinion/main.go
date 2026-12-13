@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,6 +18,7 @@ import (
 	"vopinion/internal/api"
 	"vopinion/internal/domain"
 	"vopinion/internal/embed"
+	"vopinion/internal/eval"
 	"vopinion/internal/llm"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
@@ -33,8 +38,160 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd())
 	return root
+}
+
+func evalCmd() *cobra.Command {
+	var (
+		dbPath    string
+		localOnly bool
+		ticks     int
+		asJSON    bool
+	)
+	cmd := &cobra.Command{
+		Use:   "eval",
+		Short: "Run the simulation and score agent behavior",
+		Long: "Drives the engine for N ticks and scores what the agents did:\n" +
+			"JSON validity, action success, rail violations, text diversity,\n" +
+			"reply concentration, and token cost per turn.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			state, err := st.SimState()
+			if err != nil {
+				return err
+			}
+
+			cfgs := buildProviders(localOnly)
+			gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
+			pool := llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
+			rec := eval.NewRecorder(pool)
+
+			engine, err := sim.NewEngine(st, &sim.Deps{
+				Store:    st,
+				LLM:      rec,
+				Embedder: embed.NewOllama("", ""),
+			}, sim.EngineOptions{
+				Seed:              state.RNGSeed,
+				TickDuration:      10 * time.Millisecond,
+				MaxActionsPerTick: 12,
+			})
+			if err != nil {
+				return err
+			}
+
+			report, err := eval.Run(cmd.Context(), st, engine, rec, ticks)
+			if err != nil {
+				return err
+			}
+
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				if err := enc.Encode(report); err != nil {
+					return err
+				}
+			} else {
+				fmt.Println(report.Summary())
+				fmt.Println()
+				fmt.Print(report.Table())
+			}
+
+			if !report.Pass {
+				return fmt.Errorf("eval failed: %d of %d checks", report.Failed(), len(report.Checks))
+			}
+			fmt.Println("\neval: PASS")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.Flags().BoolVar(&localOnly, "local", false, "use only local Ollama, no cloud providers")
+	cmd.Flags().IntVar(&ticks, "ticks", 20, "number of simulation ticks to evaluate")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the report as JSON")
+	return cmd
+}
+
+func runCmd() *cobra.Command {
+	var (
+		dbPath    string
+		localOnly bool
+		tickDur   time.Duration
+		maxActs   int
+		maxTicks  int
+		speed     float64
+	)
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Run the simulation loop",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			cfgs := buildProviders(localOnly)
+			gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
+			pool := llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
+
+			state, err := st.SimState()
+			if err != nil {
+				return err
+			}
+
+			engine, err := sim.NewEngine(st, &sim.Deps{
+				Store:    st,
+				LLM:      pool,
+				Embedder: embed.NewOllama("", ""),
+			}, sim.EngineOptions{
+				Seed:              state.RNGSeed,
+				TickDuration:      tickDur,
+				MaxActionsPerTick: maxActs,
+			})
+			if err != nil {
+				return err
+			}
+			engine.SetSpeed(speed)
+
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			fmt.Printf("sim: agents=%d providers=%v tick=%s speed=%.2f\n",
+				engine.Agents(), pool.Providers(), tickDur, engine.Speed())
+			if maxTicks > 0 {
+				fmt.Printf("sim: stopping after %d ticks\n", maxTicks)
+			}
+
+			startTick := engine.Tick()
+			steps := 0
+			err = engine.Run(ctx, func(r sim.StepResult) {
+				steps++
+				fmt.Printf("tick %-6d (%4d) due=%-2d turns=%-2d actions=%-2d skipped=%-2d errors=%-2d %s\n",
+					r.Tick, r.Tick-startTick, r.Due, r.Turns, r.Actions, r.Skipped, r.Errors,
+					r.Elapsed.Round(time.Millisecond))
+				if maxTicks > 0 && steps >= maxTicks {
+					stop()
+				}
+			})
+			if errors.Is(err, context.Canceled) {
+				fmt.Printf("sim: stopped after %d steps at tick %d\n", steps, engine.Tick())
+				return nil
+			}
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.Flags().BoolVar(&localOnly, "local", false, "use only local Ollama, no cloud providers")
+	cmd.Flags().DurationVar(&tickDur, "tick", 2*time.Second, "real time per tick")
+	cmd.Flags().IntVar(&maxActs, "max-actions", 12, "action budget per tick")
+	cmd.Flags().IntVar(&maxTicks, "ticks", 0, "stop after N ticks (0 = run forever)")
+	cmd.Flags().Float64Var(&speed, "speed", 1, "tick rate multiplier")
+	return cmd
 }
 
 func buildProviders(localOnly bool) []llm.ProviderConfig {

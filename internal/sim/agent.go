@@ -19,14 +19,16 @@ type Completer interface {
 }
 
 type Deps struct {
-	Store       *store.Store
-	LLM         Completer
-	Embedder    embed.Embedder
-	Now         func() time.Time
-	MaxPerceive int
-	MaxMemories int
-	MaxActions  int
-	MaxTokens   int
+	Store         *store.Store
+	LLM           Completer
+	Embedder      embed.Embedder
+	Now           func() time.Time
+	Allow         func(domain.Action) (bool, string)
+	MaxPerceive   int
+	MaxMemories   int
+	MaxActions    int
+	MaxTokens     int
+	MaxReplyDepth int
 }
 
 type AppliedAction struct {
@@ -62,6 +64,9 @@ func (d *Deps) applyDefaults() {
 	}
 	if d.MaxTokens <= 0 {
 		d.MaxTokens = 400
+	}
+	if d.MaxReplyDepth <= 0 {
+		d.MaxReplyDepth = 4
 	}
 }
 
@@ -162,6 +167,12 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 
 	applied := make([]AppliedAction, 0, len(decision.Actions))
 	for _, a := range decision.Actions {
+		if d.Allow != nil {
+			if ok, reason := d.Allow(a); !ok {
+				applied = append(applied, AppliedAction{Action: a, Skipped: true, Reason: reason})
+				continue
+			}
+		}
 		res, err := d.applyAction(acct, a, now)
 		if err != nil {
 			return result, err

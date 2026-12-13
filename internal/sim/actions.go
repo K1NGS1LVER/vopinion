@@ -56,6 +56,24 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			out.Reason = "refused to reply to self"
 			return out, nil
 		}
+		depth, err := d.Store.ReplyDepth(parent.ID)
+		if err != nil {
+			return out, fmt.Errorf("sim: reply depth: %w", err)
+		}
+		if depth >= d.MaxReplyDepth {
+			out.Skipped = true
+			out.Reason = "reply chain too deep"
+			return out, nil
+		}
+		already, err := d.Store.HasRepliedTo(agent.ID, parent.ID)
+		if err != nil {
+			return out, fmt.Errorf("sim: check reply: %w", err)
+		}
+		if already {
+			out.Skipped = true
+			out.Reason = "already replied to this post"
+			return out, nil
+		}
 		text := clampText(a.Text)
 		if text == "" {
 			out.Skipped = true
@@ -120,6 +138,15 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 		if !ok {
 			out.Skipped = true
 			out.Reason = "unknown post_id " + a.PostID
+			return out, nil
+		}
+		reposted, err := d.Store.HasReposted(agent.ID, parent.ID)
+		if err != nil {
+			return out, fmt.Errorf("sim: check repost: %w", err)
+		}
+		if reposted {
+			out.Skipped = true
+			out.Reason = "already reposted"
 			return out, nil
 		}
 		post := domain.Post{

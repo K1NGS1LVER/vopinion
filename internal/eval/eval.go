@@ -1,0 +1,208 @@
+package eval
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"vopinion/internal/domain"
+	"vopinion/internal/llm"
+	"vopinion/internal/sim"
+	"vopinion/internal/store"
+)
+
+type Metrics struct {
+	Ticks           int `json:"ticks"`
+	Turns           int `json:"turns"`
+	Calls           int `json:"calls"`
+	ProposedActions int `json:"proposed_actions"`
+	AppliedActions  int `json:"applied_actions"`
+	SkippedActions  int `json:"skipped_actions"`
+	JSONErrors      int `json:"json_errors"`
+	TokensIn        int `json:"tokens_in"`
+	TokensOut       int `json:"tokens_out"`
+
+	Posts               int `json:"posts"`
+	Replies             int `json:"replies"`
+	Reposts             int `json:"reposts"`
+	Quotes              int `json:"quotes"`
+	Likes               int `json:"likes"`
+	Follows             int `json:"follows"`
+	Authors             int `json:"authors"`
+	MaxDepth            int `json:"max_depth"`
+	SelfReplies         int `json:"self_replies"`
+	DuplicateReplyPairs int `json:"duplicate_reply_pairs"`
+	MaxRepliesToOnePost int `json:"max_replies_to_one_post"`
+
+	TextDiversity      float64 `json:"text_diversity"`
+	ActionSuccess      float64 `json:"action_success"`
+	JSONValidity       float64 `json:"json_validity"`
+	ReplyConcentration float64 `json:"reply_concentration"`
+	TokensPerTurn      float64 `json:"tokens_per_turn"`
+}
+
+type Check struct {
+	Name      string  `json:"name"`
+	Value     float64 `json:"value"`
+	Op        string  `json:"op"`
+	Threshold float64 `json:"threshold"`
+	Pass      bool    `json:"pass"`
+	Detail    string  `json:"detail,omitempty"`
+}
+
+type Report struct {
+	Metrics Metrics `json:"metrics"`
+	Checks  []Check `json:"checks"`
+	Pass    bool    `json:"pass"`
+}
+
+type Recorder struct {
+	inner sim.Completer
+
+	mu       sync.Mutex
+	calls    int
+	proposed int
+	jsonErrs int
+	tokIn    int
+	tokOut   int
+}
+
+func NewRecorder(inner sim.Completer) *Recorder {
+	return &Recorder{inner: inner}
+}
+
+func (r *Recorder) Complete(ctx context.Context, req llm.Request, opts llm.CallOptions) (llm.Response, error) {
+	resp, err := r.inner.Complete(ctx, req, opts)
+	if err != nil {
+		return resp, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	r.tokIn += resp.Usage.InputTokens
+	r.tokOut += resp.Usage.OutputTokens
+
+	decision, derr := llm.DecodeDecision(resp.Text)
+	if derr != nil {
+		r.jsonErrs++
+		return resp, nil
+	}
+	for _, a := range decision.Actions {
+		if a.Type != domain.ActionDoNothing {
+			r.proposed++
+		}
+	}
+	return resp, nil
+}
+
+func (r *Recorder) Stats() (calls, proposed, jsonErrs, tokIn, tokOut int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls, r.proposed, r.jsonErrs, r.tokIn, r.tokOut
+}
+
+func Run(ctx context.Context, st *store.Store, engine *sim.Engine, rec *Recorder, ticks int) (Report, error) {
+	if st == nil {
+		return Report{}, fmt.Errorf("eval: nil store")
+	}
+	if ticks > 0 && engine == nil {
+		return Report{}, fmt.Errorf("eval: nil engine with ticks=%d", ticks)
+	}
+	m := Metrics{Ticks: ticks}
+
+	for i := 0; i < ticks; i++ {
+		res, err := engine.Step(ctx)
+		if err != nil {
+			return Report{}, err
+		}
+		m.Turns += res.Turns
+		m.AppliedActions += res.Actions
+		m.SkippedActions += res.Skipped
+	}
+
+	calls, proposed, jsonErrs, tokIn, tokOut := rec.Stats()
+	m.Calls = calls
+	m.ProposedActions = proposed
+	m.JSONErrors = jsonErrs
+	m.TokensIn = tokIn
+	m.TokensOut = tokOut
+
+	s, err := st.Stats()
+	if err != nil {
+		return Report{}, err
+	}
+	m.Posts = s.Posts
+	m.Replies = s.Replies
+	m.Reposts = s.Reposts
+	m.Quotes = s.Quotes
+	m.Likes = s.Likes
+	m.Follows = s.Follows
+	m.Authors = s.Authors
+	m.MaxDepth = s.MaxDepth
+	m.SelfReplies = s.SelfReplies
+	m.DuplicateReplyPairs = s.DuplicateReplyPairs
+	m.MaxRepliesToOnePost = s.MaxRepliesToOnePost
+
+	m.TextDiversity = 1
+	if s.TextPosts > 0 {
+		m.TextDiversity = float64(s.DistinctTexts) / float64(s.TextPosts)
+	}
+	if calls > 0 {
+		m.JSONValidity = 1 - float64(jsonErrs)/float64(calls)
+	}
+	if proposed > 0 {
+		m.ActionSuccess = float64(m.AppliedActions) / float64(proposed)
+	}
+	if s.Replies > 0 {
+		m.ReplyConcentration = float64(s.MaxRepliesToOnePost) / float64(s.Replies)
+	}
+	if m.Turns > 0 {
+		m.TokensPerTurn = float64(tokIn+tokOut) / float64(m.Turns)
+	}
+
+	report := Report{Metrics: m, Checks: checks(m)}
+	report.Pass = true
+	for _, c := range report.Checks {
+		if !c.Pass {
+			report.Pass = false
+		}
+	}
+	return report, nil
+}
+
+func checks(m Metrics) []Check {
+	out := make([]Check, 0, 8)
+	add := func(name string, value float64, op string, threshold float64, detail string) {
+		var pass bool
+		switch op {
+		case ">=":
+			pass = value >= threshold
+		case "<=":
+			pass = value <= threshold
+		case "==":
+			pass = value == threshold
+		}
+		out = append(out, Check{
+			Name: name, Value: value, Op: op, Threshold: threshold, Pass: pass, Detail: detail,
+		})
+	}
+
+	if m.Calls > 0 {
+		add("json_validity", m.JSONValidity, ">=", 0.95,
+			fmt.Sprintf("%d/%d unparseable", m.JSONErrors, m.Calls))
+	}
+	if m.ProposedActions > 0 {
+		add("action_success", m.ActionSuccess, ">=", 0.80,
+			fmt.Sprintf("%d applied / %d proposed", m.AppliedActions, m.ProposedActions))
+	}
+	add("self_replies", float64(m.SelfReplies), "==", 0, "")
+	add("duplicate_replies", float64(m.DuplicateReplyPairs), "==", 0, "")
+	add("max_reply_depth", float64(m.MaxDepth), "<=", 4, "")
+	add("text_diversity", m.TextDiversity, ">=", 0.60, "")
+	add("reply_concentration", m.ReplyConcentration, "<=", 0.50, "")
+	if m.Turns > 0 {
+		add("tokens_per_turn", m.TokensPerTurn, "<=", 2500, "")
+	}
+	return out
+}

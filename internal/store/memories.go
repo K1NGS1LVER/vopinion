@@ -30,7 +30,7 @@ func (s *Store) MemoriesFor(accountID string, limit int) ([]domain.Memory, error
 		SELECT id, account_id, kind, text, COALESCE(post_id, ''), importance, embedding,
 		       tick, created_at, last_access, access_count
 		FROM memories WHERE account_id = ?
-		ORDER BY created_at DESC, id DESC LIMIT ?`, accountID, limit)
+		ORDER BY created_at DESC, rowid DESC LIMIT ?`, accountID, limit)
 	if err != nil {
 		return nil, err
 	}
