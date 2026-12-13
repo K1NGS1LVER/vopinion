@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -179,6 +180,43 @@ func TestClampText(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "…") {
 		t.Fatalf("expected ellipsis, got %q", got[len(got)-10:])
+	}
+}
+
+func TestRenderDigestLimited(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	posts := make([]domain.PostView, 0, 8)
+	for i := 0; i < 8; i++ {
+		posts = append(posts, domain.PostView{
+			Post: domain.Post{
+				ID:        fmt.Sprintf("p_%d", i),
+				Text:      strings.Repeat("word ", 40),
+				CreatedAt: now.Add(-time.Duration(i) * time.Minute),
+			},
+			Handle: "bob", AccountKind: domain.KindAgent,
+		})
+	}
+
+	text, tokens, truncated := RenderDigestLimited(posts, now, 200)
+	if !truncated {
+		t.Fatal("expected truncation at a 200 token budget")
+	}
+	if tokens > 200 {
+		t.Fatalf("used %d tokens, budget 200", tokens)
+	}
+	if text == "" {
+		t.Fatal("truncated digest should still contain whole lines")
+	}
+
+	full, fullTokens, fullTruncated := RenderDigestLimited(posts, now, 100000)
+	if fullTruncated {
+		t.Fatal("unexpected truncation with a large budget")
+	}
+	if !strings.Contains(full, "[p_0]") || !strings.Contains(full, "[p_7]") {
+		t.Fatalf("full digest missing posts: %q", full)
+	}
+	if fullTokens <= 0 || fullTokens < tokens {
+		t.Fatalf("token counts wrong: full=%d part=%d", fullTokens, tokens)
 	}
 }
 

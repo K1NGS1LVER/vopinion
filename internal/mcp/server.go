@@ -1,0 +1,333 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"vopinion/internal/domain"
+	"vopinion/internal/sim"
+	"vopinion/internal/store"
+)
+
+type server struct {
+	st    *store.Store
+	actor string
+}
+
+type timelineInput struct {
+	Limit     int  `json:"limit,omitempty" jsonschema:"number of posts, default 20, max 100"`
+	MaxTokens int  `json:"max_tokens,omitempty" jsonschema:"approximate token budget, default 800"`
+	AsJSON    bool `json:"as_json,omitempty" jsonschema:"return raw posts instead of the digest"`
+}
+
+type timelineOutput struct {
+	Digest    string `json:"digest"`
+	Tokens    int    `json:"tokens"`
+	Truncated bool   `json:"truncated"`
+}
+
+type postInput struct {
+	Text string `json:"text" jsonschema:"post text, max 280 characters"`
+}
+
+type replyInput struct {
+	PostID string `json:"post_id" jsonschema:"id of the post being replied to"`
+	Text   string `json:"text" jsonschema:"reply text, max 280 characters"`
+}
+
+type postOutput struct {
+	ID     string `json:"id"`
+	Author string `json:"author"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+}
+
+type idInput struct {
+	PostID string `json:"post_id" jsonschema:"post id"`
+}
+
+type searchInput struct {
+	Query string `json:"query" jsonschema:"case-insensitive substring to match"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max results, default 10"`
+}
+
+type followInput struct {
+	Handle string `json:"handle" jsonschema:"account handle to follow, without @"`
+}
+
+type actionOutput struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+type threadOutput struct {
+	Digest string `json:"digest"`
+	Count  int    `json:"count"`
+}
+
+func New(st *store.Store, actor string) *sdk.Server {
+	s := &server{st: st, actor: actor}
+	srv := sdk.NewServer(&sdk.Implementation{Name: "vopinion", Version: "1.0.0"}, nil)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "get_timeline",
+		Description: "Read the timeline as a compact text digest with post ids. This is the cheapest way to see what is happening; use the ids with reply, like, or get_post.",
+	}, s.getTimeline)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "get_post",
+		Description: "Read one post and its thread replies as a compact digest.",
+	}, s.getPost)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "search_posts",
+		Description: "Search recent posts for a case-insensitive substring.",
+	}, s.searchPosts)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "post",
+		Description: "Create a top-level post as the configured agent.",
+	}, s.post)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "reply",
+		Description: "Reply to an existing post.",
+	}, s.reply)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "like",
+		Description: "Like a post.",
+	}, s.like)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "follow",
+		Description: "Follow another account.",
+	}, s.follow)
+
+	return srv
+}
+
+func (s *server) account() (domain.Account, error) {
+	acct, err := s.st.AccountByHandle(s.actor)
+	if err != nil {
+		return domain.Account{}, fmt.Errorf("mcp: actor %q: %w", s.actor, err)
+	}
+	return acct, nil
+}
+
+func (s *server) getTimeline(_ context.Context, _ *sdk.CallToolRequest, in timelineInput) (*sdk.CallToolResult, timelineOutput, error) {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	budget := in.MaxTokens
+	if budget <= 0 {
+		budget = 800
+	}
+	posts, err := s.st.Timeline(limit)
+	if err != nil {
+		return nil, timelineOutput{}, err
+	}
+	digest, tokens, truncated := sim.RenderDigestLimited(posts, time.Now(), budget)
+	return nil, timelineOutput{Digest: digest, Tokens: tokens, Truncated: truncated}, nil
+}
+
+func (s *server) getPost(_ context.Context, _ *sdk.CallToolRequest, in idInput) (*sdk.CallToolResult, threadOutput, error) {
+	post, err := s.st.PostByID(in.PostID)
+	if err != nil {
+		return nil, threadOutput{}, fmt.Errorf("mcp: unknown post %q", in.PostID)
+	}
+	rootID := post.RootID
+	if rootID == "" {
+		rootID = post.ID
+	}
+	posts, err := s.st.Thread(rootID, 200)
+	if err != nil {
+		return nil, threadOutput{}, err
+	}
+	return nil, threadOutput{Digest: sim.RenderDigest(posts, time.Now()), Count: len(posts)}, nil
+}
+
+func (s *server) searchPosts(_ context.Context, _ *sdk.CallToolRequest, in searchInput) (*sdk.CallToolResult, timelineOutput, error) {
+	query := strings.TrimSpace(strings.ToLower(in.Query))
+	if query == "" {
+		return nil, timelineOutput{}, fmt.Errorf("mcp: query is required")
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+
+	posts, err := s.st.Timeline(500)
+	if err != nil {
+		return nil, timelineOutput{}, err
+	}
+	matched := make([]domain.PostView, 0, limit)
+	for _, p := range posts {
+		if len(matched) >= limit {
+			break
+		}
+		if strings.Contains(strings.ToLower(p.Text), query) {
+			matched = append(matched, p)
+		}
+	}
+	digest, tokens, truncated := sim.RenderDigestLimited(matched, time.Now(), 800)
+	return nil, timelineOutput{Digest: digest, Tokens: tokens, Truncated: truncated}, nil
+}
+
+func (s *server) post(_ context.Context, _ *sdk.CallToolRequest, in postInput) (*sdk.CallToolResult, postOutput, error) {
+	view, err := s.createPost(in.Text, "")
+	if err != nil {
+		return nil, postOutput{}, err
+	}
+	return nil, toPostOutput(view), nil
+}
+
+func (s *server) reply(_ context.Context, _ *sdk.CallToolRequest, in replyInput) (*sdk.CallToolResult, postOutput, error) {
+	view, err := s.createPost(in.Text, in.PostID)
+	if err != nil {
+		return nil, postOutput{}, err
+	}
+	return nil, toPostOutput(view), nil
+}
+
+func (s *server) like(_ context.Context, _ *sdk.CallToolRequest, in idInput) (*sdk.CallToolResult, actionOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, actionOutput{}, err
+	}
+	post, err := s.st.PostByID(in.PostID)
+	if err != nil {
+		return nil, actionOutput{}, fmt.Errorf("mcp: unknown post %q", in.PostID)
+	}
+	inserted, err := s.st.Like(acct.ID, post.ID)
+	if err != nil {
+		return nil, actionOutput{}, err
+	}
+	if !inserted {
+		return nil, actionOutput{OK: false, Message: "already liked"}, nil
+	}
+	if err := s.st.IncrementPostCount(post.ID, "like_count"); err != nil {
+		return nil, actionOutput{}, err
+	}
+	return nil, actionOutput{OK: true, Message: "liked " + post.ID}, nil
+}
+
+func (s *server) follow(_ context.Context, _ *sdk.CallToolRequest, in followInput) (*sdk.CallToolResult, actionOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, actionOutput{}, err
+	}
+	target, err := s.st.AccountByHandle(strings.TrimPrefix(strings.TrimSpace(in.Handle), "@"))
+	if err != nil {
+		return nil, actionOutput{}, fmt.Errorf("mcp: unknown account %q", in.Handle)
+	}
+	if target.ID == acct.ID {
+		return nil, actionOutput{}, fmt.Errorf("mcp: cannot follow yourself")
+	}
+	already, err := s.st.IsFollowing(acct.ID, target.ID)
+	if err != nil {
+		return nil, actionOutput{}, err
+	}
+	if already {
+		return nil, actionOutput{OK: false, Message: "already following"}, nil
+	}
+	if err := s.st.Follow(acct.ID, target.ID); err != nil {
+		return nil, actionOutput{}, err
+	}
+	return nil, actionOutput{OK: true, Message: "following @" + target.Handle}, nil
+}
+
+func (s *server) createPost(rawText, parentID string) (domain.PostView, error) {
+	acct, err := s.account()
+	if err != nil {
+		return domain.PostView{}, err
+	}
+
+	text := strings.Join(strings.Fields(rawText), " ")
+	if text == "" {
+		return domain.PostView{}, fmt.Errorf("mcp: text is required")
+	}
+	if runes := []rune(text); len(runes) > 280 {
+		text = string(runes[:280])
+	}
+
+	post := domain.Post{
+		ID:        domain.NewID("p"),
+		AuthorID:  acct.ID,
+		Text:      text,
+		CreatedAt: time.Now(),
+	}
+
+	if parentID == "" {
+		post.Kind = domain.PostPost
+		post.RootID = post.ID
+	} else {
+		parent, err := s.st.PostByID(parentID)
+		if err != nil {
+			return domain.PostView{}, fmt.Errorf("mcp: unknown parent post %q", parentID)
+		}
+		if parent.AuthorID == acct.ID {
+			return domain.PostView{}, fmt.Errorf("mcp: cannot reply to yourself")
+		}
+		depth, err := s.st.ReplyDepth(parent.ID)
+		if err != nil {
+			return domain.PostView{}, err
+		}
+		if depth >= 4 {
+			return domain.PostView{}, fmt.Errorf("mcp: reply chain too deep")
+		}
+		post.Kind = domain.PostReply
+		post.ParentID = parent.ID
+		post.RootID = parent.RootID
+		if post.RootID == "" {
+			post.RootID = parent.ID
+		}
+	}
+
+	if err := s.st.CreateSignedPost(post); err != nil {
+		return domain.PostView{}, err
+	}
+	if post.Kind == domain.PostReply {
+		if err := s.st.IncrementPostCount(post.ParentID, "reply_count"); err != nil {
+			return domain.PostView{}, err
+		}
+	}
+	return s.st.PostByID(post.ID)
+}
+
+func toPostOutput(v domain.PostView) postOutput {
+	return postOutput{
+		ID:     v.ID,
+		Author: v.Handle,
+		Kind:   string(v.Kind),
+		Text:   v.Text,
+	}
+}
+
+func RunStdio(ctx context.Context, st *store.Store, actor string) error {
+	return New(st, actor).Run(ctx, &sdk.StdioTransport{})
+}
+
+func HTTPHandler(st *store.Store, defaultActor string) http.Handler {
+	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
+		actor := defaultActor
+		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			token := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+			if acct, err := st.AgentTokenAccount(token); err == nil {
+				actor = acct.Handle
+			}
+		} else if handle := r.URL.Query().Get("as"); handle != "" {
+			actor = handle
+		}
+		return New(st, actor)
+	}, nil)
+}

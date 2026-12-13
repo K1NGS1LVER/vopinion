@@ -41,6 +41,8 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Get("/accounts/{handle}", s.profile)
 		r.Get("/timeline", s.timeline)
 		r.Get("/feed", s.feed)
+		r.Get("/digest", s.digest)
+		r.Get("/openapi.json", s.openapi)
 		r.Get("/posts/{id}", s.postByID)
 		r.Get("/posts/{id}/thread", s.thread)
 		r.Get("/posts/{id}/verify", s.verifyPost)

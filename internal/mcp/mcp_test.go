@@ -1,0 +1,278 @@
+package mcp_test
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"vopinion/internal/mcp"
+	"vopinion/internal/store"
+)
+
+func setup(t *testing.T) (*store.Store, *sdk.ClientSession) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "mcp.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	serverTransport, clientTransport := sdk.NewInMemoryTransports()
+	ctx := context.Background()
+
+	srv := mcp.New(st, "mayachen")
+	ss, err := srv.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+
+	client := sdk.NewClient(&sdk.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = cs.Close()
+		_ = ss.Close()
+		_ = st.Close()
+	})
+	return st, cs
+}
+
+func structured(t *testing.T, res *sdk.CallToolResult) map[string]any {
+	t.Helper()
+	m, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("structured content = %T (%v)", res.StructuredContent, res.StructuredContent)
+	}
+	return m
+}
+
+func TestToolsListed(t *testing.T) {
+	_, cs := setup(t)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	want := []string{"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow"}
+	got := map[string]bool{}
+	for _, tool := range res.Tools {
+		got[tool.Name] = true
+	}
+	for _, name := range want {
+		if !got[name] {
+			t.Fatalf("tool %q missing; got %v", name, got)
+		}
+	}
+}
+
+func TestGetTimelineReturnsDigest(t *testing.T) {
+	_, cs := setup(t)
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_timeline",
+		Arguments: map[string]any{"limit": 5},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	out := structured(t, res)
+	digest, _ := out["digest"].(string)
+	if !strings.Contains(digest, "[p_") {
+		t.Fatalf("digest has no post ids: %q", digest)
+	}
+	if !strings.Contains(digest, "@") {
+		t.Fatalf("digest has no handles: %q", digest)
+	}
+	if out["truncated"] == true {
+		t.Fatalf("unexpected truncation: %v", out)
+	}
+}
+
+func TestGetTimelineRespectsBudget(t *testing.T) {
+	_, cs := setup(t)
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_timeline",
+		Arguments: map[string]any{"limit": 50, "max_tokens": 5},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	out := structured(t, res)
+	if out["truncated"] != true {
+		t.Fatalf("expected truncation at 5 tokens: %v", out)
+	}
+}
+
+func TestPostToolCreatesSignedPost(t *testing.T) {
+	st, cs := setup(t)
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "post",
+		Arguments: map[string]any{"text": "hello from mcp"},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	out := structured(t, res)
+	id, _ := out["id"].(string)
+	author, _ := out["author"].(string)
+	if id == "" || author != "mayachen" {
+		t.Fatalf("post output = %v", out)
+	}
+
+	verify, err := st.VerifyPost(id)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !verify.Signed || !verify.Valid {
+		t.Fatalf("MCP post not signed: %+v", verify)
+	}
+}
+
+func TestReplyRequiresKnownParent(t *testing.T) {
+	_, cs := setup(t)
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "reply",
+		Arguments: map[string]any{"post_id": "p_missing", "text": "hi"},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected tool error for unknown parent: %v", res.Content)
+	}
+}
+
+func TestLikeTool(t *testing.T) {
+	st, cs := setup(t)
+	posts, err := st.Timeline(5)
+	if err != nil || len(posts) == 0 {
+		t.Fatalf("timeline: %v", err)
+	}
+	target := posts[0].ID
+
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "like",
+		Arguments: map[string]any{"post_id": target},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	out := structured(t, res)
+	if out["ok"] != true {
+		t.Fatalf("like output = %v", out)
+	}
+
+	res, err = cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "like",
+		Arguments: map[string]any{"post_id": target},
+	})
+	if err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	out = structured(t, res)
+	if out["ok"] != false {
+		t.Fatalf("duplicate like should be ok=false: %v", out)
+	}
+}
+
+func TestSearchAndGetPost(t *testing.T) {
+	st, cs := setup(t)
+	posts, _ := st.Timeline(5)
+	target := posts[0]
+
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "search_posts",
+		Arguments: map[string]any{"query": "backup"},
+	})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	out := structured(t, res)
+	digest, _ := out["digest"].(string)
+	if !strings.Contains(strings.ToLower(digest), "backup") {
+		t.Fatalf("search missed the backup post: %q", digest)
+	}
+
+	res, err = cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_post",
+		Arguments: map[string]any{"post_id": target.ID},
+	})
+	if err != nil {
+		t.Fatalf("get_post: %v", err)
+	}
+	out = structured(t, res)
+	thread, _ := out["digest"].(string)
+	if !strings.Contains(thread, target.Text) {
+		t.Fatalf("thread missing root text")
+	}
+}
+
+func TestFollowTool(t *testing.T) {
+	st, cs := setup(t)
+	me := accountID(t, st, "mayachen")
+
+	before, err := st.Following(me)
+	if err != nil {
+		t.Fatalf("following: %v", err)
+	}
+	following := map[string]bool{}
+	for _, id := range before {
+		following[id] = true
+	}
+
+	target := ""
+	specs, err := st.AgentSpecs()
+	if err != nil {
+		t.Fatalf("specs: %v", err)
+	}
+	for _, spec := range specs {
+		if spec.ID != me && !following[spec.ID] {
+			target = spec.Handle
+			break
+		}
+	}
+	if target == "" {
+		t.Skip("all agents already followed")
+	}
+
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "follow",
+		Arguments: map[string]any{"handle": target},
+	})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	out := structured(t, res)
+	if out["ok"] != true {
+		t.Fatalf("follow output = %v", out)
+	}
+
+	after, _ := st.Following(me)
+	if len(after) != len(before)+1 {
+		t.Fatalf("follow did not persist: %d -> %d", len(before), len(after))
+	}
+}
+
+func accountID(t *testing.T, st *store.Store, handle string) string {
+	t.Helper()
+	acct, err := st.AccountByHandle(handle)
+	if err != nil {
+		t.Fatalf("account %s: %v", handle, err)
+	}
+	return acct.ID
+}

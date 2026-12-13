@@ -17,6 +17,21 @@ func RenderDigest(posts []domain.PostView, now time.Time) string {
 	return b.String()
 }
 
+func RenderDigestLimited(posts []domain.PostView, now time.Time, maxTokens int) (string, int, bool) {
+	var b strings.Builder
+	used := 0
+	for _, p := range posts {
+		line := PostLine(p, now) + "\n"
+		cost := EstimateTokens(line)
+		if maxTokens > 0 && used+cost > maxTokens {
+			return b.String(), used, true
+		}
+		b.WriteString(line)
+		used += cost
+	}
+	return b.String(), used, false
+}
+
 func PostLine(p domain.PostView, now time.Time) string {
 	text := strings.ReplaceAll(p.Text, "\n", " ")
 	text = strings.Join(strings.Fields(text), " ")

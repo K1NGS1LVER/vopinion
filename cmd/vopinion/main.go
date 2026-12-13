@@ -22,6 +22,7 @@ import (
 	"vopinion/internal/embed"
 	"vopinion/internal/eval"
 	"vopinion/internal/llm"
+	"vopinion/internal/mcp"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
 	"vopinion/internal/tui"
@@ -42,8 +43,30 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd())
 	return root
+}
+
+func mcpCmd() *cobra.Command {
+	var dbPath, actor string
+	cmd := &cobra.Command{
+		Use:   "mcp",
+		Short: "Serve the MCP tool interface over stdio",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return mcp.RunStdio(ctx, st, actor)
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.Flags().StringVar(&actor, "as", "mayachen", "handle to act as")
+	return cmd
 }
 
 func userCmd() *cobra.Command {
@@ -486,6 +509,7 @@ func serveCmd() *cobra.Command {
 				mux.Handle("/api/", apiHandler)
 				mux.Handle("/healthz", apiHandler)
 				mux.Handle("/", web.New(st))
+				mux.Handle("/mcp", mcp.HTTPHandler(st, "dan"))
 				return http.ListenAndServe(addr, mux)
 			}
 			return http.ListenAndServe(addr, apiHandler)

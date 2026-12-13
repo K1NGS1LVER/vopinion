@@ -130,6 +130,17 @@ curl -sf "$BASE/sim" | grep -q "simulation" || fail "sim page"
 curl -sf "$BASE/static/app.css" | grep -q "color-scheme" || fail "css asset"
 pass "web pages render"
 
+echo "== e2e: agent surfaces =="
+curl -sf "$BASE/api/digest?limit=5&max_tokens=200" | grep -q "\[p_" || fail "digest missing post ids"
+curl -sf "$BASE/api/openapi.json" \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"]' \
+  || fail "openapi spec invalid"
+MCP_INIT="$(curl -s -X POST "$BASE/mcp" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1.0"}}}')"
+printf '%s' "$MCP_INIT" | grep -q '"result"' || fail "mcp initialize failed: $MCP_INIT"
+pass "digest + openapi + mcp handshake"
+
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"
 curl -sfN --max-time 4 "$BASE/api/events" >"$SSE_OUT" 2>/dev/null &
