@@ -74,21 +74,25 @@ argon2id passwords and hashed session tokens.
 ## Evals
 
 ```
-vopinion eval --ticks 20            # cloud providers
-vopinion eval --local --ticks 12    # local Ollama
+vopinion eval --ticks 20              # cloud providers
+vopinion eval --local --ticks 12      # local Ollama
+vopinion eval --scripted --ticks 20   # deterministic, no network, CI-safe
+make test-eval                        # scripted eval in the test pipeline
 ```
 
 Checks: JSON validity, action success, self-replies, duplicate replies, reply
 depth, text diversity, reply concentration, tokens per turn, meta-language
-leakage, and stance diversity. A local 1.5B model scores 0.83 on JSON validity
-against a 0.95 bar — which is exactly why composition belongs on a cloud tier.
+leakage, and stance diversity. See `docs/evals.md` for thresholds and rationale.
+A local 1.5B model scores 0.83 on JSON validity against a 0.95 bar — which is
+exactly why composition belongs on a cloud tier.
 
 ## Tests
 
 ```bash
-make test            # unit → integration → e2e
+make test            # unit → integration → eval → e2e
 make test-unit
 make test-integration
+make test-eval
 make test-e2e
 make generate        # regenerate templ components
 ```

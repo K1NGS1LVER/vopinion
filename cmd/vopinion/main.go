@@ -297,13 +297,16 @@ func evalCmd() *cobra.Command {
 		localOnly bool
 		ticks     int
 		asJSON    bool
+		scripted  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "eval",
 		Short: "Run the simulation and score agent behavior",
 		Long: "Drives the engine for N ticks and scores what the agents did:\n" +
 			"JSON validity, action success, rail violations, text diversity,\n" +
-			"reply concentration, and token cost per turn.",
+			"reply concentration, stance diversity, and token cost per turn.\n\n" +
+			"--scripted uses a deterministic built-in completer, so the eval pipeline\n" +
+			"runs in CI without network access or model keys.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := store.Open(dbPath)
 			if err != nil {
@@ -311,24 +314,40 @@ func evalCmd() *cobra.Command {
 			}
 			defer st.Close()
 
+			if err := store.Seed(st); err != nil {
+				return err
+			}
+
 			state, err := st.SimState()
 			if err != nil {
 				return err
 			}
 
-			cfgs := buildProviders(localOnly)
-			gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
-			pool := llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
-			rec := eval.NewRecorder(pool)
+			var (
+				completer sim.Completer
+				embedder  embed.Embedder = embed.NewOllama("", "")
+				cooldown  int64          = 3
+			)
+			if scripted {
+				completer = eval.NewScripted()
+				embedder = embed.NewHash(64)
+				cooldown = 1
+			} else {
+				cfgs := buildProviders(localOnly)
+				gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
+				completer = llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
+			}
+			rec := eval.NewRecorder(completer)
 
 			engine, err := sim.NewEngine(st, &sim.Deps{
 				Store:    st,
 				LLM:      rec,
-				Embedder: embed.NewOllama("", ""),
+				Embedder: embedder,
 			}, sim.EngineOptions{
-				Seed:              state.RNGSeed,
-				TickDuration:      10 * time.Millisecond,
-				MaxActionsPerTick: 12,
+				Seed:                state.RNGSeed,
+				TickDuration:        10 * time.Millisecond,
+				MaxActionsPerTick:   12,
+				TargetCooldownTicks: cooldown,
 			})
 			if err != nil {
 				return err
@@ -362,6 +381,7 @@ func evalCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&localOnly, "local", false, "use only local Ollama, no cloud providers")
 	cmd.Flags().IntVar(&ticks, "ticks", 20, "number of simulation ticks to evaluate")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the report as JSON")
+	cmd.Flags().BoolVar(&scripted, "scripted", false, "use the deterministic built-in completer")
 	return cmd
 }
 

@@ -14,13 +14,17 @@ fmt:
 vet:
 	go vet ./...
 
-test: test-unit test-integration test-e2e
+test: test-unit test-integration test-eval test-e2e
 
 test-unit:
-	go test ./internal/domain/... ./internal/store/... ./internal/embed/... ./internal/sim/... ./internal/eval/... ./internal/tui/... ./internal/web/... ./internal/mcp/... ./internal/media/...
+	go test ./cmd/... ./internal/domain/... ./internal/store/... ./internal/embed/... ./internal/sim/... ./internal/eval/... ./internal/tui/... ./internal/web/... ./internal/mcp/... ./internal/media/...
 
 test-integration:
 	go test ./internal/api/... ./internal/llm/...
+
+test-eval:
+	rm -f data/eval-test.db*
+	go run ./cmd/vopinion eval --scripted --ticks 20 --db data/eval-test.db
 
 test-e2e:
 	./scripts/e2e.sh

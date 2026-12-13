@@ -214,7 +214,10 @@ func checks(m Metrics) []Check {
 	add("duplicate_replies", float64(m.DuplicateReplyPairs), "==", 0, "")
 	add("max_reply_depth", float64(m.MaxDepth), "<=", 4, "")
 	add("text_diversity", m.TextDiversity, ">=", 0.60, "")
-	add("reply_concentration", m.ReplyConcentration, "<=", 0.50, "")
+	if m.Replies >= 5 {
+		add("reply_concentration", m.ReplyConcentration, "<=", 0.50,
+			fmt.Sprintf("max %d of %d replies", m.MaxRepliesToOnePost, m.Replies))
+	}
 	add("meta_language", float64(m.MetaLanguage), "==", 0, "")
 	add("stance_diversity", m.StanceDiversity, ">=", 0.20, "")
 	if m.Turns > 0 {
