@@ -25,6 +25,7 @@ import (
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
 	"vopinion/internal/tui"
+	"vopinion/internal/web"
 )
 
 func main() {
@@ -449,7 +450,7 @@ func turnCmd() *cobra.Command {
 
 func serveCmd() *cobra.Command {
 	var addr, dbPath string
-	var seed, strict bool
+	var seed, strict, withWeb bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the API server",
@@ -479,13 +480,22 @@ func serveCmd() *cobra.Command {
 			fmt.Printf("  posts:    %d\n", posts)
 			fmt.Printf("  sim:      tick=%d running=%v seed=%d\n", sim.Tick, sim.Running, sim.RNGSeed)
 			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
-			return http.ListenAndServe(addr, api.NewWithOptions(st, api.Options{StrictAuth: strict}))
+			apiHandler := api.NewWithOptions(st, api.Options{StrictAuth: strict})
+			if withWeb {
+				mux := http.NewServeMux()
+				mux.Handle("/api/", apiHandler)
+				mux.Handle("/healthz", apiHandler)
+				mux.Handle("/", web.New(st))
+				return http.ListenAndServe(addr, mux)
+			}
+			return http.ListenAndServe(addr, apiHandler)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":8080", "listen address")
 	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
 	cmd.Flags().BoolVar(&seed, "seed", true, "seed demo accounts and posts if the database is empty")
 	cmd.Flags().BoolVar(&strict, "strict-auth", false, "require a session or bearer token for writes")
+	cmd.Flags().BoolVar(&withWeb, "web", true, "serve the HTML interface at /")
 	return cmd
 }
 

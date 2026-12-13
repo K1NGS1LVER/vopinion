@@ -1,0 +1,59 @@
+package web
+
+import (
+	"fmt"
+
+	"vopinion/internal/domain"
+)
+
+type budgetRow struct {
+	Key   string
+	In    int
+	Out   int
+	Calls int
+	Hits  int
+}
+
+templ SimPage(user *domain.Account, state domain.SimState, budget []budgetRow) {
+	@Layout("sim", user) {
+		<section class="sim">
+			<h1>simulation</h1>
+			<div class="stats">
+				<span><strong>{ fmt.Sprint(state.Tick) }</strong> tick</span>
+				<span><strong>{ fmt.Sprint(state.Running) }</strong> running</span>
+				<span><strong>{ fmt.Sprintf("%.2f", state.Speed) }</strong> speed</span>
+				<span><strong>{ fmt.Sprint(state.RNGSeed) }</strong> seed</span>
+			</div>
+			<div class="controls">
+				if state.Running {
+					<form method="post" action="/sim/pause" class="inline"><button type="submit">pause</button></form>
+				} else {
+					<form method="post" action="/sim/resume" class="inline"><button type="submit">resume</button></form>
+				}
+				<form method="post" action="/sim/step" class="inline"><button type="submit">step +1</button></form>
+			</div>
+			<p class="muted">the run loop lives in <code>vopinion run</code>; these controls change persisted state.</p>
+		</section>
+		<section class="budget">
+			<h2>token ledger today</h2>
+			if len(budget) == 0 {
+				<p class="empty">no usage recorded today</p>
+			} else {
+				<table>
+					<thead><tr><th>provider/model</th><th>in</th><th>out</th><th>calls</th><th>limit hits</th></tr></thead>
+					<tbody>
+						for _, r := range budget {
+							<tr>
+								<td>{ r.Key }</td>
+								<td>{ fmt.Sprint(r.In) }</td>
+								<td>{ fmt.Sprint(r.Out) }</td>
+								<td>{ fmt.Sprint(r.Calls) }</td>
+								<td>{ fmt.Sprint(r.Hits) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</section>
+	}
+}

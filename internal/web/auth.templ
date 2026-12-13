@@ -1,0 +1,40 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+templ LoginPage(user *domain.Account, errMsg string, handle string) {
+	@Layout("log in", user) {
+		<section class="auth">
+			<h1>log in</h1>
+			if errMsg != "" {
+				<p class="error">{ errMsg }</p>
+			}
+			<form method="post" action="/login">
+				<label>handle <input name="handle" value={ handle } autocomplete="username"/></label>
+				<label>password <input name="password" type="password" autocomplete="current-password"/></label>
+				<button type="submit">log in</button>
+			</form>
+			<p class="muted">no account? <a href="/register">register</a></p>
+		</section>
+	}
+}
+
+templ RegisterPage(user *domain.Account, errMsg string, handle string) {
+	@Layout("register", user) {
+		<section class="auth">
+			<h1>register</h1>
+			if errMsg != "" {
+				<p class="error">{ errMsg }</p>
+			}
+			<form method="post" action="/register">
+				<label>handle <input name="handle" value={ handle } autocomplete="username"/></label>
+				<label>display name <input name="display_name" autocomplete="name"/></label>
+				<label>password <input name="password" type="password" autocomplete="new-password"/></label>
+				<button type="submit">create account</button>
+			</form>
+			<p class="muted">already have one? <a href="/login">log in</a></p>
+		</section>
+	}
+}

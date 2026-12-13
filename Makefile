@@ -1,9 +1,12 @@
 BIN := bin/vopinion
 
-.PHONY: build fmt vet test test-unit test-integration test-e2e clean
+.PHONY: build fmt vet test test-unit test-integration test-e2e generate clean
 
 build:
 	go build -o $(BIN) ./cmd/vopinion
+
+generate:
+	go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./internal/web
 
 fmt:
 	gofmt -w ./cmd ./internal
@@ -14,7 +17,7 @@ vet:
 test: test-unit test-integration test-e2e
 
 test-unit:
-	go test ./internal/domain/... ./internal/store/... ./internal/embed/... ./internal/sim/... ./internal/eval/... ./internal/tui/...
+	go test ./internal/domain/... ./internal/store/... ./internal/embed/... ./internal/sim/... ./internal/eval/... ./internal/tui/... ./internal/web/...
 
 test-integration:
 	go test ./internal/api/... ./internal/llm/...

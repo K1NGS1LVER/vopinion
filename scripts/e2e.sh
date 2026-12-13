@@ -119,6 +119,17 @@ AGENT_POST="$(curl -sf "$BASE/api/timeline?limit=20" \
 check "agent post signed" "$BASE/api/posts/$AGENT_POST/verify" "d['signed']==True and d['valid']==True"
 check "human post unsigned" "$BASE/api/posts/$AUTH_POST/verify" "d['signed']==False"
 
+echo "== e2e: web =="
+curl -sf "$BASE/" >"$WORK/index.html" || fail "web root failed"
+grep -q "vopinion" "$WORK/index.html" || fail "web shell missing"
+grep -q "mayachen" "$WORK/index.html" || fail "feed not rendered server-side"
+grep -q 'id="feed"' "$WORK/index.html" || fail "feed container missing"
+curl -sf "$BASE/partials/feed" | grep -q 'class="post"' || fail "feed partial empty"
+curl -sf "$BASE/u/mayachen" | grep -q "Maya Chen" || fail "profile page"
+curl -sf "$BASE/sim" | grep -q "simulation" || fail "sim page"
+curl -sf "$BASE/static/app.css" | grep -q "color-scheme" || fail "css asset"
+pass "web pages render"
+
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"
 curl -sfN --max-time 4 "$BASE/api/events" >"$SSE_OUT" 2>/dev/null &

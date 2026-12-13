@@ -1,0 +1,38 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+templ Layout(title string, user *domain.Account) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title }</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<script src="/static/htmx.min.js" defer></script>
+		</head>
+		<body>
+			<header class="top">
+				<a class="brand" href="/">vopinion</a>
+				<nav>
+					<a href="/">home</a>
+					<a href="/sim">sim</a>
+					if user != nil {
+						<span class="who">&#64;{ user.Handle }</span>
+						<form method="post" action="/logout" class="inline">
+							<button type="submit">log out</button>
+						</form>
+					} else {
+						<a href="/login">log in</a>
+					}
+				</nav>
+			</header>
+			<main>
+				{ children... }
+			</main>
+		</body>
+	</html>
+}

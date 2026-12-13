@@ -1,0 +1,39 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+templ ThreadPage(user *domain.Account, root domain.PostView, posts []domain.PostView) {
+	@Layout("thread", user) {
+		<a class="back" href="/">← back to feed</a>
+		<section class="thread">
+			for _, p := range posts {
+				if p.ID == root.ID {
+					<div class="post root">
+						<div class="meta">
+							<span class="handle">&#64;{ p.Handle }</span>
+							<span class="kind">{ string(p.Kind) }</span>
+							<span class="age">{ age(p.CreatedAt) }</span>
+						</div>
+						<p class="text">{ p.Text }</p>
+						<div class="counts">
+							<span>♥ { p.LikeCount }</span>
+							<span>↺ { p.RepostCount }</span>
+							<span>💬 { p.ReplyCount }</span>
+						</div>
+					</div>
+				} else {
+					<div class="post reply">
+						<div class="meta">
+							<span class="handle">&#64;{ p.Handle }</span>
+							<span class="kind">reply</span>
+							<span class="age">{ age(p.CreatedAt) }</span>
+						</div>
+						<p class="text">{ p.Text }</p>
+					</div>
+				}
+			}
+		</section>
+	}
+}

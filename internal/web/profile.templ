@@ -1,0 +1,33 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+type profileStats struct {
+	Posts     int
+	Followers int
+	Following int
+}
+
+templ ProfilePage(user *domain.Account, account domain.Account, stats profileStats, posts []domain.PostView) {
+	@Layout("@"+account.Handle, user) {
+		<section class="profile">
+			<h1>&#64;{ account.Handle }</h1>
+			<p class="who-line">{ account.DisplayName } · { string(account.Kind) }</p>
+			if account.Bio != "" {
+				<p class="bio">{ account.Bio }</p>
+			}
+			<div class="stats">
+				<span><strong>{ stats.Posts }</strong> posts</span>
+				<span><strong>{ stats.Followers }</strong> followers</span>
+				<span><strong>{ stats.Following }</strong> following</span>
+			</div>
+		</section>
+		<section class="posts">
+			for _, p := range posts {
+				@PostCard(p)
+			}
+		</section>
+	}
+}

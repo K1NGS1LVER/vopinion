@@ -1,0 +1,66 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+templ FeedPage(user *domain.Account, posts []domain.PostView, strategy string) {
+	@Layout("vopinion", user) {
+		<div class="toolbar">
+			<span class="chip">feed: { strategy }</span>
+			<form method="get" action="/" class="inline">
+				<select name="strategy">
+					for _, s := range strategies() {
+						if s == strategy {
+							<option value={ s } selected>{ s }</option>
+						} else {
+							<option value={ s }>{ s }</option>
+						}
+					}
+				</select>
+				<button type="submit">apply</button>
+			</form>
+		</div>
+		if user != nil {
+			<form class="compose" hx-post="/compose" hx-target="#feed" hx-swap="innerHTML">
+				<textarea name="text" maxlength="280" rows="2" placeholder="what is happening"></textarea>
+				<div class="compose-actions">
+					<span class="muted">posting as &#64;{ user.Handle }</span>
+					<button type="submit">post</button>
+				</div>
+			</form>
+		} else {
+			<p class="banner">read-only — <a href="/login">log in</a> to post</p>
+		}
+		<div id="feed" hx-get={ "/partials/feed?strategy=" + strategy } hx-trigger="every 4s" hx-swap="innerHTML">
+			@FeedList(posts)
+		</div>
+	}
+}
+
+templ FeedList(posts []domain.PostView) {
+	if len(posts) == 0 {
+		<p class="empty">nothing here yet</p>
+	} else {
+		for _, p := range posts {
+			@PostCard(p)
+		}
+	}
+}
+
+templ PostCard(p domain.PostView) {
+	<article class="post">
+		<div class="meta">
+			<a class="handle" href={ "/u/" + p.Handle }>&#64;{ p.Handle }</a>
+			<span class="kind">{ string(p.AccountKind) } · { string(p.Kind) }</span>
+			<span class="age">{ age(p.CreatedAt) }</span>
+		</div>
+		<p class="text">{ p.Text }</p>
+		<div class="counts">
+			<span>♥ { p.LikeCount }</span>
+			<span>↺ { p.RepostCount }</span>
+			<span>💬 { p.ReplyCount }</span>
+			<a href={ "/p/" + p.ID }>thread</a>
+		</div>
+	</article>
+}
