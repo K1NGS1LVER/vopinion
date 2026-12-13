@@ -227,7 +227,7 @@ func Seed(s *Store) error {
 			CreatedAt: now.Add(time.Duration(i) * time.Minute),
 		}
 		post.RootID = post.ID
-		if err := s.CreatePost(post); err != nil {
+		if err := s.CreateSignedPost(post); err != nil {
 			return fmt.Errorf("seed post: %w", err)
 		}
 	}

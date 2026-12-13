@@ -16,22 +16,18 @@ type postRequest struct {
 	ParentID string `json:"parent_id"`
 }
 
-func (s *Server) actor(r *http.Request) (domain.Account, error) {
-	handle := r.URL.Query().Get("as")
-	if handle == "" {
-		handle = r.Header.Get("X-Actor")
+func (s *Server) actorFor(w http.ResponseWriter, r *http.Request) (domain.Account, bool) {
+	actor, ok, err := s.actor(r)
+	if !ok || err != nil {
+		msg := "missing actor"
+		if err != nil {
+			msg = err.Error()
+		}
+		writeErr(w, s.actorStatus(), msg)
+		return domain.Account{}, false
 	}
-	if handle == "" {
-		return domain.Account{}, errMissingActor
-	}
-	return s.st.AccountByHandle(handle)
+	return actor, true
 }
-
-type actorError struct{}
-
-func (actorError) Error() string { return "missing actor: pass ?as=<handle>" }
-
-var errMissingActor = actorError{}
 
 func decodePost(r *http.Request) (postRequest, error) {
 	var req postRequest
@@ -43,9 +39,8 @@ func decodePost(r *http.Request) (postRequest, error) {
 }
 
 func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
-	actor, err := s.actor(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	actor, ok := s.actorFor(w, r)
+	if !ok {
 		return
 	}
 	req, err := decodePost(r)
@@ -100,7 +95,7 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.st.CreatePost(post); err != nil {
+	if err := s.st.CreateSignedPost(post); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -120,9 +115,8 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) likePost(w http.ResponseWriter, r *http.Request) {
-	actor, err := s.actor(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	actor, ok := s.actorFor(w, r)
+	if !ok {
 		return
 	}
 	post, err := s.st.PostByID(chi.URLParam(r, "id"))
@@ -147,9 +141,8 @@ func (s *Server) likePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) follow(w http.ResponseWriter, r *http.Request) {
-	actor, err := s.actor(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	actor, ok := s.actorFor(w, r)
+	if !ok {
 		return
 	}
 	target, err := s.st.AccountByHandle(chi.URLParam(r, "handle"))

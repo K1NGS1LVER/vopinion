@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,8 +41,140 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd())
 	return root
+}
+
+func userCmd() *cobra.Command {
+	var dbPath string
+	cmd := &cobra.Command{Use: "user", Short: "Manage human accounts"}
+
+	var handle, password, display string
+	add := &cobra.Command{
+		Use:   "add",
+		Short: "Create or update a human account",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			handle = strings.ToLower(strings.TrimSpace(handle))
+			if len(handle) < 3 {
+				return fmt.Errorf("handle must be at least 3 characters")
+			}
+			if len(password) < 8 {
+				return fmt.Errorf("password must be at least 8 characters")
+			}
+			hash, err := store.HashPassword(password)
+			if err != nil {
+				return err
+			}
+
+			acct, err := st.AccountByHandle(handle)
+			if err == nil {
+				if err := st.SetPasswordHash(acct.ID, hash); err != nil {
+					return err
+				}
+				fmt.Printf("updated password for @%s\n", acct.Handle)
+				return nil
+			}
+
+			if display == "" {
+				display = handle
+			}
+			acct = domain.Account{
+				ID:           domain.NewID("a"),
+				Handle:       handle,
+				DisplayName:  display,
+				Kind:         domain.KindHuman,
+				PasswordHash: hash,
+				CreatedAt:    time.Now(),
+			}
+			if err := st.CreateAccount(acct); err != nil {
+				return err
+			}
+			fmt.Printf("created human @%s\n", acct.Handle)
+			return nil
+		},
+	}
+	add.Flags().StringVar(&handle, "handle", "", "handle")
+	add.Flags().StringVar(&password, "password", "", "password (min 8 chars)")
+	add.Flags().StringVar(&display, "name", "", "display name")
+	_ = add.MarkFlagRequired("handle")
+	_ = add.MarkFlagRequired("password")
+
+	cmd.PersistentFlags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.AddCommand(add)
+	return cmd
+}
+
+func tokenCmd() *cobra.Command {
+	var dbPath string
+	cmd := &cobra.Command{Use: "token", Short: "Manage agent API tokens"}
+
+	var issueAgent, issueLabel string
+	issue := &cobra.Command{
+		Use:   "issue",
+		Short: "Issue a bearer token for an agent",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			acct, err := st.AccountByHandle(issueAgent)
+			if err != nil {
+				return fmt.Errorf("agent %q: %w", issueAgent, err)
+			}
+			if acct.Kind != domain.KindAgent {
+				return fmt.Errorf("@%s is not an agent", issueAgent)
+			}
+			token, err := st.IssueAgentToken(acct.ID, issueLabel)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("token for @%s [%s]:\n%s\n", acct.Handle, issueLabel, token)
+			fmt.Println("store this now; it is not recoverable")
+			return nil
+		},
+	}
+	issue.Flags().StringVar(&issueAgent, "agent", "", "agent handle")
+	issue.Flags().StringVar(&issueLabel, "label", "default", "token label")
+	_ = issue.MarkFlagRequired("agent")
+
+	var revokeAgent, revokeLabel string
+	revoke := &cobra.Command{
+		Use:   "revoke",
+		Short: "Revoke agent tokens with a label",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			acct, err := st.AccountByHandle(revokeAgent)
+			if err != nil {
+				return fmt.Errorf("agent %q: %w", revokeAgent, err)
+			}
+			n, err := st.RevokeAgentToken(acct.ID, revokeLabel)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("revoked %d token(s) for @%s [%s]\n", n, acct.Handle, revokeLabel)
+			return nil
+		},
+	}
+	revoke.Flags().StringVar(&revokeAgent, "agent", "", "agent handle")
+	revoke.Flags().StringVar(&revokeLabel, "label", "default", "token label")
+	_ = revoke.MarkFlagRequired("agent")
+
+	cmd.PersistentFlags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.AddCommand(issue, revoke)
+	return cmd
 }
 
 func tuiCmd() *cobra.Command {
@@ -316,7 +449,7 @@ func turnCmd() *cobra.Command {
 
 func serveCmd() *cobra.Command {
 	var addr, dbPath string
-	var seed bool
+	var seed, strict bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the API server",
@@ -346,12 +479,13 @@ func serveCmd() *cobra.Command {
 			fmt.Printf("  posts:    %d\n", posts)
 			fmt.Printf("  sim:      tick=%d running=%v seed=%d\n", sim.Tick, sim.Running, sim.RNGSeed)
 			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
-			return http.ListenAndServe(addr, api.New(st))
+			return http.ListenAndServe(addr, api.NewWithOptions(st, api.Options{StrictAuth: strict}))
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":8080", "listen address")
 	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
 	cmd.Flags().BoolVar(&seed, "seed", true, "seed demo accounts and posts if the database is empty")
+	cmd.Flags().BoolVar(&strict, "strict-auth", false, "require a session or bearer token for writes")
 	return cmd
 }
 

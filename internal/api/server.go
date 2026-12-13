@@ -13,27 +13,44 @@ import (
 	"vopinion/internal/store"
 )
 
+type Options struct {
+	StrictAuth bool
+}
+
 type Server struct {
-	st *store.Store
+	st   *store.Store
+	opts Options
 }
 
 func New(st *store.Store) http.Handler {
-	s := &Server{st: st}
+	return NewWithOptions(st, Options{})
+}
+
+func NewWithOptions(st *store.Store, opts Options) http.Handler {
+	s := &Server{st: st, opts: opts}
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Get("/healthz", s.health)
 	r.Route("/api", func(r chi.Router) {
+		r.Post("/auth/register", s.register)
+		r.Post("/auth/login", s.login)
+		r.Post("/auth/logout", s.logout)
+		r.Get("/auth/me", s.me)
+
 		r.Get("/accounts", s.accounts)
 		r.Get("/accounts/{handle}", s.profile)
 		r.Get("/timeline", s.timeline)
 		r.Get("/feed", s.feed)
 		r.Get("/posts/{id}", s.postByID)
 		r.Get("/posts/{id}/thread", s.thread)
+		r.Get("/posts/{id}/verify", s.verifyPost)
 		r.Get("/events", s.events)
 		r.Get("/sim", s.sim)
+
 		r.Post("/posts", s.createPost)
 		r.Post("/posts/{id}/like", s.likePost)
 		r.Post("/accounts/{handle}/follow", s.follow)
+		r.Post("/agents/{handle}/token", s.issueToken)
 	})
 	return r
 }

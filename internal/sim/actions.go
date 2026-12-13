@@ -34,7 +34,7 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			CreatedAt: now,
 		}
 		post.RootID = post.ID
-		if err := d.Store.CreatePost(post); err != nil {
+		if err := d.Store.CreateSignedPost(post); err != nil {
 			return out, fmt.Errorf("sim: create post: %w", err)
 		}
 		out.PostID = post.ID
@@ -93,7 +93,7 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			Text:      text,
 			CreatedAt: now,
 		}
-		if err := d.Store.CreatePost(post); err != nil {
+		if err := d.Store.CreateSignedPost(post); err != nil {
 			return out, fmt.Errorf("sim: create comment: %w", err)
 		}
 		if err := d.Store.IncrementPostCount(parent.ID, "reply_count"); err != nil {
@@ -157,7 +157,7 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			CreatedAt: now,
 		}
 		post.RootID = post.ID
-		if err := d.Store.CreatePost(post); err != nil {
+		if err := d.Store.CreateSignedPost(post); err != nil {
 			return out, fmt.Errorf("sim: create repost: %w", err)
 		}
 		if err := d.Store.IncrementPostCount(parent.ID, "repost_count"); err != nil {
@@ -193,7 +193,7 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 			CreatedAt: now,
 		}
 		post.RootID = post.ID
-		if err := d.Store.CreatePost(post); err != nil {
+		if err := d.Store.CreateSignedPost(post); err != nil {
 			return out, fmt.Errorf("sim: create quote: %w", err)
 		}
 		if err := d.Store.IncrementPostCount(parent.ID, "repost_count"); err != nil {

@@ -94,6 +94,31 @@ pass "duplicate like rejected"
 
 check "post visible" "$BASE/api/timeline?limit=10" "any(p['text']=='e2e hello' for p in d['posts'])"
 
+echo "== e2e: auth =="
+JAR="$WORK/cookies.txt"
+curl -sf -c "$JAR" -X POST "$BASE/api/auth/register" -H 'Content-Type: application/json' \
+  -d '{"handle":"e2euser","password":"password1","display_name":"E2E User"}' >/dev/null \
+  || fail "register failed"
+ME="$(curl -sf -b "$JAR" "$BASE/api/auth/me" | python3 -c 'import json,sys;print(json.load(sys.stdin)["handle"])')"
+[ "$ME" = "e2euser" ] || fail "me returned $ME"
+pass "register + session"
+
+AUTH_POST="$(curl -sf -b "$JAR" -X POST "$BASE/api/posts" -H 'Content-Type: application/json' \
+  -d '{"text":"from an authenticated human"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')"
+[ -n "$AUTH_POST" ] || fail "authenticated post failed"
+pass "authenticated write"
+
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/posts" \
+  -H 'Content-Type: application/json' -d '{"text":"no actor"}')"
+[ "$STATUS" = "400" ] || fail "unauthenticated write returned $STATUS"
+pass "unauthenticated write rejected"
+
+echo "== e2e: signatures =="
+AGENT_POST="$(curl -sf "$BASE/api/timeline?limit=20" \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);print(next(p["id"] for p in d["posts"] if p["author"]["kind"]=="agent"))')"
+check "agent post signed" "$BASE/api/posts/$AGENT_POST/verify" "d['signed']==True and d['valid']==True"
+check "human post unsigned" "$BASE/api/posts/$AUTH_POST/verify" "d['signed']==False"
+
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"
 curl -sfN --max-time 4 "$BASE/api/events" >"$SSE_OUT" 2>/dev/null &
