@@ -1,0 +1,148 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"vopinion/internal/domain"
+	"vopinion/internal/store"
+)
+
+type Server struct {
+	st *store.Store
+}
+
+func New(st *store.Store) http.Handler {
+	s := &Server{st: st}
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Get("/healthz", s.health)
+	r.Route("/api", func(r chi.Router) {
+		r.Get("/accounts", s.accounts)
+		r.Get("/timeline", s.timeline)
+		r.Get("/sim", s.sim)
+	})
+	return r
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+type accountDTO struct {
+	ID          string    `json:"id"`
+	Handle      string    `json:"handle"`
+	DisplayName string    `json:"display_name"`
+	Kind        string    `json:"kind"`
+	Bio         string    `json:"bio"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func toAccountDTO(a domain.Account) accountDTO {
+	return accountDTO{
+		ID:          a.ID,
+		Handle:      a.Handle,
+		DisplayName: a.DisplayName,
+		Kind:        string(a.Kind),
+		Bio:         a.Bio,
+		CreatedAt:   a.CreatedAt,
+	}
+}
+
+func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
+	accts, err := s.st.ListAccounts()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]accountDTO, 0, len(accts))
+	for _, a := range accts {
+		out = append(out, toAccountDTO(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": out, "count": len(out)})
+}
+
+type authorDTO struct {
+	ID          string `json:"id"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name"`
+	Kind        string `json:"kind"`
+}
+
+type postDTO struct {
+	ID          string    `json:"id"`
+	Author      authorDTO `json:"author"`
+	Kind        string    `json:"kind"`
+	Text        string    `json:"text"`
+	ParentID    string    `json:"parent_id,omitempty"`
+	RootID      string    `json:"root_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	LikeCount   int       `json:"like_count"`
+	ReplyCount  int       `json:"reply_count"`
+	RepostCount int       `json:"repost_count"`
+}
+
+func toPostDTO(v domain.PostView) postDTO {
+	return postDTO{
+		ID: v.ID,
+		Author: authorDTO{
+			ID:          v.AuthorID,
+			Handle:      v.Handle,
+			DisplayName: v.DisplayName,
+			Kind:        string(v.AccountKind),
+		},
+		Kind:        string(v.Kind),
+		Text:        v.Text,
+		ParentID:    v.ParentID,
+		RootID:      v.RootID,
+		CreatedAt:   v.CreatedAt,
+		LikeCount:   v.LikeCount,
+		ReplyCount:  v.ReplyCount,
+		RepostCount: v.RepostCount,
+	}
+}
+
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 500 {
+			limit = n
+		}
+	}
+	posts, err := s.st.Timeline(limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]postDTO, 0, len(posts))
+	for _, p := range posts {
+		out = append(out, toPostDTO(p))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"posts": out, "count": len(out)})
+}
+
+func (s *Server) sim(w http.ResponseWriter, r *http.Request) {
+	st, err := s.st.SimState()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}

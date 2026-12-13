@@ -1,0 +1,321 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"vopinion/internal/api"
+	"vopinion/internal/store"
+)
+
+func main() {
+	if err := rootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "vopinion",
+		Short:         "AI-agent Twitter/X simulator",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd())
+	return root
+}
+
+func serveCmd() *cobra.Command {
+	var addr, dbPath string
+	var seed bool
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run the API server",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			if seed {
+				if err := store.Seed(st); err != nil {
+					return err
+				}
+				seed = false
+			}
+			sim, err := st.EnsureSimState(42)
+			if err != nil {
+				return err
+			}
+			accts, _ := st.CountAccounts()
+			posts, _ := st.CountPosts()
+
+			fmt.Printf("vopinion serving on %s\n", addr)
+			fmt.Printf("  db:       %s\n", dbPath)
+			fmt.Printf("  accounts: %d\n", accts)
+			fmt.Printf("  posts:    %d\n", posts)
+			fmt.Printf("  sim:      tick=%d running=%v seed=%d\n", sim.Tick, sim.Running, sim.RNGSeed)
+			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
+			return http.ListenAndServe(addr, api.New(st))
+		},
+	}
+	cmd.Flags().StringVar(&addr, "addr", ":8080", "listen address")
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.Flags().BoolVar(&seed, "seed", true, "seed demo accounts and posts if the database is empty")
+	return cmd
+}
+
+func seedCmd() *cobra.Command {
+	var dbPath string
+	cmd := &cobra.Command{
+		Use:   "seed",
+		Short: "Seed demo accounts and posts",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			if err := store.Seed(st); err != nil {
+				return err
+			}
+			accts, err := st.ListAccounts()
+			if err != nil {
+				return err
+			}
+			posts, _ := st.CountPosts()
+			fmt.Printf("seeded: %d accounts, %d posts\n", len(accts), posts)
+			for _, a := range accts {
+				fmt.Printf("  @%-16s %-8s %s\n", a.Handle, a.Kind, a.DisplayName)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	return cmd
+}
+
+type providerSpec struct {
+	name    string
+	baseURL string
+	keyEnvs []string
+	model   string
+}
+
+func providerByName(name string) (providerSpec, error) {
+	switch name {
+	case "groq":
+		return providerSpec{
+			name:    "groq",
+			baseURL: "https://api.groq.com/openai/v1",
+			keyEnvs: []string{"GROQ_API_KEY"},
+			model:   "openai/gpt-oss-20b",
+		}, nil
+	case "gemini":
+		return providerSpec{
+			name:    "gemini",
+			baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+			keyEnvs: []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+		}, nil
+	case "ollama":
+		return providerSpec{
+			name:    "ollama",
+			baseURL: "http://localhost:11434/v1",
+			model:   "qwen2.5:1.5b",
+		}, nil
+	default:
+		return providerSpec{}, fmt.Errorf("unknown provider %q (groq, gemini, ollama)", name)
+	}
+}
+
+func (p providerSpec) apiKey() string {
+	for _, env := range p.keyEnvs {
+		if v := os.Getenv(env); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+type chatRequest struct {
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	MaxTokens   int           `json:"max_tokens"`
+	Temperature float64       `json:"temperature"`
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatResponse struct {
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
+	Choices []struct {
+		Message chatMessage `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func spikeCmd() *cobra.Command {
+	var providerName, model, prompt string
+	var calls, turnsPerHour, agents int
+	cmd := &cobra.Command{
+		Use:   "spike",
+		Short: "Measure real provider rate limits and token cost",
+		Long: "Fires a bounded number of real chat completions and reports observed\n" +
+			"token usage plus the rate-limit headers the provider returns.\n\n" +
+			"Example:\n  vopinion spike --provider groq --calls 10",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, err := providerByName(providerName)
+			if err != nil {
+				return err
+			}
+			if model == "" {
+				model = spec.model
+			}
+			if model == "" {
+				return fmt.Errorf("--model is required for %s", spec.name)
+			}
+			key := spec.apiKey()
+			if len(spec.keyEnvs) > 0 && key == "" {
+				return fmt.Errorf("missing API key: set %v", spec.keyEnvs)
+			}
+			if calls < 1 {
+				return fmt.Errorf("--calls must be >= 1")
+			}
+			if prompt == "" {
+				prompt = "Reply with exactly one short sentence about distributed systems."
+			}
+
+			endpoint := spec.baseURL + "/chat/completions"
+			client := &http.Client{Timeout: 120 * time.Second}
+
+			var (
+				totalIn, totalOut int
+				okCalls           int
+				consecutive429    int
+				lastHeaders       http.Header
+			)
+
+			fmt.Printf("spike: provider=%s model=%s calls=%d endpoint=%s\n\n", spec.name, model, calls, endpoint)
+
+			for i := 1; i <= calls; i++ {
+				body, err := json.Marshal(chatRequest{
+					Model:       model,
+					Messages:    []chatMessage{{Role: "user", Content: prompt}},
+					MaxTokens:   48,
+					Temperature: 0,
+				})
+				if err != nil {
+					return err
+				}
+				req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+				if err != nil {
+					return err
+				}
+				req.Header.Set("Content-Type", "application/json")
+				if key != "" {
+					req.Header.Set("Authorization", "Bearer "+key)
+				}
+
+				start := time.Now()
+				resp, err := client.Do(req)
+				if err != nil {
+					fmt.Printf("  #%-3d ERROR %v\n", i, err)
+					continue
+				}
+				raw, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				elapsed := time.Since(start)
+				lastHeaders = resp.Header
+
+				var cr chatResponse
+				_ = json.Unmarshal(raw, &cr)
+
+				switch {
+				case resp.StatusCode == http.StatusTooManyRequests:
+					consecutive429++
+					fmt.Printf("  #%-3d 429 rate limited (%s) after %s\n", i, truncate(string(raw), 90), elapsed.Round(time.Millisecond))
+					if consecutive429 >= 3 {
+						fmt.Printf("\nstopping: 3 consecutive 429s\n")
+						i = calls
+					}
+				case resp.StatusCode >= 400:
+					consecutive429 = 0
+					msg := truncate(string(raw), 160)
+					if cr.Error != nil && cr.Error.Message != "" {
+						msg = cr.Error.Message
+					}
+					fmt.Printf("  #%-3d %d %s\n", i, resp.StatusCode, msg)
+				default:
+					consecutive429 = 0
+					okCalls++
+					in, out := cr.Usage.PromptTokens, cr.Usage.CompletionTokens
+					totalIn += in
+					totalOut += out
+					fmt.Printf("  #%-3d %d in=%d out=%d %s\n", i, resp.StatusCode, in, out, elapsed.Round(time.Millisecond))
+				}
+			}
+
+			fmt.Printf("\nobserved rate-limit headers:\n")
+			for _, h := range []string{
+				"x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
+				"x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens",
+				"x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "retry-after",
+			} {
+				if lastHeaders != nil {
+					if v := lastHeaders.Get(h); v != "" {
+						fmt.Printf("  %-32s %s\n", h, v)
+					}
+				}
+			}
+
+			if okCalls == 0 {
+				fmt.Printf("\nno successful calls; nothing to extrapolate\n")
+				return nil
+			}
+			avgIn := float64(totalIn) / float64(okCalls)
+			avgOut := float64(totalOut) / float64(okCalls)
+			callsPerDay := float64(agents) * float64(turnsPerHour) * 24
+			fmt.Printf("\nresults over %d successful calls:\n", okCalls)
+			fmt.Printf("  avg input tokens/call:  %.0f\n", avgIn)
+			fmt.Printf("  avg output tokens/call: %.0f\n", avgOut)
+			fmt.Printf("\nprojection at %d agents x %d turns/hour (%.0f calls/day):\n", agents, turnsPerHour, callsPerDay)
+			fmt.Printf("  input tokens/day:  %.0f\n", avgIn*callsPerDay)
+			fmt.Printf("  output tokens/day: %.0f\n", avgOut*callsPerDay)
+			fmt.Printf("  input tokens/hour: %.0f\n", avgIn*callsPerDay/24)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&providerName, "provider", "groq", "provider: groq, gemini, ollama")
+	cmd.Flags().StringVar(&model, "model", "", "model id (defaults per provider)")
+	cmd.Flags().IntVar(&calls, "calls", 10, "number of real requests to fire")
+	cmd.Flags().StringVar(&prompt, "prompt", "", "prompt to send")
+	cmd.Flags().IntVar(&agents, "agents", 12, "agent count for the projection")
+	cmd.Flags().IntVar(&turnsPerHour, "turns", 3, "turns per agent per hour for the projection")
+	return cmd
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}

@@ -1,0 +1,34 @@
+# Command Code local state
+.commandcode/
+
+# Session handoff notes (scratch, not a deliverable)
+baton.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Go
+/bin/
+/vopinion
+/vopiniond
+*.test
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Local simulation state
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+media/generated/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
