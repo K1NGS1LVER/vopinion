@@ -12,6 +12,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"vopinion/internal/api"
+	"vopinion/internal/domain"
+	"vopinion/internal/embed"
+	"vopinion/internal/llm"
+	"vopinion/internal/sim"
 	"vopinion/internal/store"
 )
 
@@ -29,8 +33,110 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd())
 	return root
+}
+
+func buildProviders(localOnly bool) []llm.ProviderConfig {
+	var cfgs []llm.ProviderConfig
+	if !localOnly {
+		if k := os.Getenv("GEMINI_API_KEY"); k != "" {
+			cfgs = append(cfgs, llm.ProviderConfig{
+				Name:         "gemini",
+				BaseURL:      "https://generativelanguage.googleapis.com/v1beta/openai",
+				APIKeys:      []string{k},
+				Tier:         llm.TierPrimary,
+				DefaultModel: "gemini-2.5-flash",
+				JSONMode:     true,
+				TPD:          180_000,
+			})
+		}
+		if k := os.Getenv("GROQ_API_KEY"); k != "" {
+			cfgs = append(cfgs, llm.ProviderConfig{
+				Name:         "groq",
+				BaseURL:      "https://api.groq.com/openai/v1",
+				APIKeys:      []string{k},
+				Tier:         llm.TierBurst,
+				DefaultModel: "openai/gpt-oss-20b",
+				JSONMode:     true,
+				TPD:          180_000,
+			})
+		}
+	}
+	cfgs = append(cfgs, llm.ProviderConfig{
+		Name:         "ollama",
+		BaseURL:      "http://localhost:11434/v1",
+		Tier:         llm.TierLocal,
+		DefaultModel: "qwen2.5:1.5b",
+	})
+	return cfgs
+}
+
+func turnCmd() *cobra.Command {
+	var dbPath, handle string
+	var localOnly bool
+	cmd := &cobra.Command{
+		Use:   "turn",
+		Short: "Run one agent turn against the current timeline",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			acct, err := st.AccountByHandle(handle)
+			if err != nil {
+				return fmt.Errorf("agent %q: %w", handle, err)
+			}
+			if acct.Kind != domain.KindAgent {
+				return fmt.Errorf("@%s is not an agent", handle)
+			}
+
+			cfgs := buildProviders(localOnly)
+			gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
+			pool := llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
+
+			deps := &sim.Deps{
+				Store:    st,
+				LLM:      pool,
+				Embedder: embed.NewOllama("", ""),
+			}
+
+			fmt.Printf("turn: @%s providers=%v\n\n", acct.Handle, pool.Providers())
+			res, err := deps.RunTurn(cmd.Context(), acct.ID)
+			if err != nil {
+				return err
+			}
+
+			fmt.Printf("perceived %d posts, digest ~%d tokens, prompt ~%d tokens\n",
+				len(res.Perceived), sim.EstimateTokens(res.Digest), res.TokensEst)
+			fmt.Printf("mood: %s\n", res.Decision.Mood)
+			if res.Usage.Total() > 0 {
+				fmt.Printf("usage: in=%d out=%d\n", res.Usage.InputTokens, res.Usage.OutputTokens)
+			}
+			if res.Warning != "" {
+				fmt.Printf("warning: %s\n", res.Warning)
+			}
+			fmt.Println("actions:")
+			for _, a := range res.Applied {
+				switch {
+				case a.Skipped:
+					fmt.Printf("  - %-15s skipped (%s)\n", a.Action.Type, a.Reason)
+				default:
+					fmt.Printf("  - %-15s %s\n", a.Action.Type, a.Summary)
+				}
+			}
+			if len(res.Applied) == 0 {
+				fmt.Println("  (none)")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "data/vopinion.db", "sqlite path")
+	cmd.Flags().StringVar(&handle, "agent", "mayachen", "agent handle to run")
+	cmd.Flags().BoolVar(&localOnly, "local", false, "use only local Ollama, no cloud providers")
+	return cmd
 }
 
 func serveCmd() *cobra.Command {

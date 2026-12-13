@@ -1,0 +1,253 @@
+package sim
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"vopinion/internal/domain"
+)
+
+func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time) (AppliedAction, error) {
+	out := AppliedAction{Action: a}
+
+	switch a.Type {
+	case domain.ActionDoNothing:
+		out.Skipped = true
+		out.Reason = "chose not to act"
+		return out, nil
+
+	case domain.ActionCreatePost:
+		text := clampText(a.Text)
+		if text == "" {
+			out.Skipped = true
+			out.Reason = "empty post"
+			return out, nil
+		}
+		post := domain.Post{
+			ID:        domain.NewID("p"),
+			AuthorID:  agent.ID,
+			Kind:      domain.PostPost,
+			Text:      text,
+			CreatedAt: now,
+		}
+		post.RootID = post.ID
+		if err := d.Store.CreatePost(post); err != nil {
+			return out, fmt.Errorf("sim: create post: %w", err)
+		}
+		out.PostID = post.ID
+		out.Summary = "posted: " + text
+		return out, nil
+
+	case domain.ActionCreateComment:
+		parent, ok, err := d.targetPost(a.PostID)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			out.Skipped = true
+			out.Reason = "unknown post_id " + a.PostID
+			return out, nil
+		}
+		if parent.AuthorID == agent.ID {
+			out.Skipped = true
+			out.Reason = "refused to reply to self"
+			return out, nil
+		}
+		text := clampText(a.Text)
+		if text == "" {
+			out.Skipped = true
+			out.Reason = "empty comment"
+			return out, nil
+		}
+		root := parent.RootID
+		if root == "" {
+			root = parent.ID
+		}
+		post := domain.Post{
+			ID:        domain.NewID("p"),
+			AuthorID:  agent.ID,
+			ParentID:  parent.ID,
+			RootID:    root,
+			Kind:      domain.PostReply,
+			Text:      text,
+			CreatedAt: now,
+		}
+		if err := d.Store.CreatePost(post); err != nil {
+			return out, fmt.Errorf("sim: create comment: %w", err)
+		}
+		if err := d.Store.IncrementPostCount(parent.ID, "reply_count"); err != nil {
+			return out, fmt.Errorf("sim: bump reply count: %w", err)
+		}
+		_ = d.Store.UpsertAffinity(agent.ID, parent.AuthorID, 0.1, now)
+		out.PostID = post.ID
+		out.Summary = fmt.Sprintf("replied to @%s: %s", parent.Handle, text)
+		return out, nil
+
+	case domain.ActionLikePost:
+		parent, ok, err := d.targetPost(a.PostID)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			out.Skipped = true
+			out.Reason = "unknown post_id " + a.PostID
+			return out, nil
+		}
+		inserted, err := d.Store.Like(agent.ID, parent.ID)
+		if err != nil {
+			return out, fmt.Errorf("sim: like: %w", err)
+		}
+		if !inserted {
+			out.Skipped = true
+			out.Reason = "already liked"
+			return out, nil
+		}
+		if err := d.Store.IncrementPostCount(parent.ID, "like_count"); err != nil {
+			return out, fmt.Errorf("sim: bump like count: %w", err)
+		}
+		_ = d.Store.UpsertAffinity(agent.ID, parent.AuthorID, 0.05, now)
+		out.Summary = fmt.Sprintf("liked @%s's post", parent.Handle)
+		return out, nil
+
+	case domain.ActionRepost:
+		parent, ok, err := d.targetPost(a.PostID)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			out.Skipped = true
+			out.Reason = "unknown post_id " + a.PostID
+			return out, nil
+		}
+		post := domain.Post{
+			ID:        domain.NewID("p"),
+			AuthorID:  agent.ID,
+			Kind:      domain.PostRepost,
+			QuotedID:  parent.ID,
+			CreatedAt: now,
+		}
+		post.RootID = post.ID
+		if err := d.Store.CreatePost(post); err != nil {
+			return out, fmt.Errorf("sim: create repost: %w", err)
+		}
+		if err := d.Store.IncrementPostCount(parent.ID, "repost_count"); err != nil {
+			return out, fmt.Errorf("sim: bump repost count: %w", err)
+		}
+		_ = d.Store.UpsertAffinity(agent.ID, parent.AuthorID, 0.03, now)
+		out.PostID = post.ID
+		out.Summary = fmt.Sprintf("reposted @%s", parent.Handle)
+		return out, nil
+
+	case domain.ActionQuotePost:
+		parent, ok, err := d.targetPost(a.PostID)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			out.Skipped = true
+			out.Reason = "unknown post_id " + a.PostID
+			return out, nil
+		}
+		text := clampText(a.Text)
+		if text == "" {
+			out.Skipped = true
+			out.Reason = "empty quote"
+			return out, nil
+		}
+		post := domain.Post{
+			ID:        domain.NewID("p"),
+			AuthorID:  agent.ID,
+			Kind:      domain.PostQuote,
+			QuotedID:  parent.ID,
+			Text:      text,
+			CreatedAt: now,
+		}
+		post.RootID = post.ID
+		if err := d.Store.CreatePost(post); err != nil {
+			return out, fmt.Errorf("sim: create quote: %w", err)
+		}
+		if err := d.Store.IncrementPostCount(parent.ID, "repost_count"); err != nil {
+			return out, fmt.Errorf("sim: bump repost count: %w", err)
+		}
+		_ = d.Store.UpsertAffinity(agent.ID, parent.AuthorID, 0.02, now)
+		out.PostID = post.ID
+		out.Summary = fmt.Sprintf("quote-posted @%s: %s", parent.Handle, text)
+		return out, nil
+
+	case domain.ActionFollow:
+		if a.TargetID == "" {
+			out.Skipped = true
+			out.Reason = "missing target_id"
+			return out, nil
+		}
+		if a.TargetID == agent.ID {
+			out.Skipped = true
+			out.Reason = "refused to follow self"
+			return out, nil
+		}
+		target, err := d.Store.AccountByID(a.TargetID)
+		if errors.Is(err, sql.ErrNoRows) {
+			out.Skipped = true
+			out.Reason = "unknown target_id " + a.TargetID
+			return out, nil
+		}
+		if err != nil {
+			return out, fmt.Errorf("sim: load follow target: %w", err)
+		}
+		already, err := d.Store.IsFollowing(agent.ID, target.ID)
+		if err != nil {
+			return out, fmt.Errorf("sim: check follow: %w", err)
+		}
+		if already {
+			out.Skipped = true
+			out.Reason = "already following"
+			return out, nil
+		}
+		if err := d.Store.Follow(agent.ID, target.ID); err != nil {
+			return out, fmt.Errorf("sim: follow: %w", err)
+		}
+		_ = d.Store.UpsertAffinity(agent.ID, target.ID, 0.2, now)
+		out.Summary = "followed @" + target.Handle
+		return out, nil
+
+	default:
+		out.Skipped = true
+		out.Reason = "unsupported action " + string(a.Type)
+		return out, nil
+	}
+}
+
+func (d *Deps) targetPost(postID string) (domain.PostView, bool, error) {
+	if postID == "" {
+		return domain.PostView{}, false, nil
+	}
+	v, err := d.Store.PostByID(postID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.PostView{}, false, nil
+	}
+	if err != nil {
+		return domain.PostView{}, false, fmt.Errorf("sim: load post: %w", err)
+	}
+	return v, true, nil
+}
+
+func clampText(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > 280 {
+		s = string(r[:279]) + "…"
+	}
+	return s
+}
+
+func truncateText(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
