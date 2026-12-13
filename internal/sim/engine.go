@@ -263,6 +263,32 @@ func (e *Engine) Paused() bool {
 	return e.paused
 }
 
+func (e *Engine) State() domain.SimState {
+	state := domain.SimState{
+		Running: !e.Paused(),
+		Speed:   e.Speed(),
+		Tick:    e.Tick(),
+	}
+	if stored, err := e.Store.SimState(); err == nil {
+		state.RNGSeed = stored.RNGSeed
+	}
+	return state
+}
+
+func (e *Engine) StepOnce(ctx context.Context) (StepResult, error) {
+	e.mu.Lock()
+	wasPaused := e.paused
+	e.paused = false
+	e.mu.Unlock()
+
+	res, err := e.Step(ctx)
+
+	e.mu.Lock()
+	e.paused = wasPaused
+	e.mu.Unlock()
+	return res, err
+}
+
 func (e *Engine) Pause() {
 	e.mu.Lock()
 	e.paused = true

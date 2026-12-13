@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -20,12 +21,24 @@ var staticFiles embed.FS
 
 const sessionCookie = "vopinion_session"
 
+type Control interface {
+	Pause()
+	Resume()
+	StepOnce(ctx context.Context) (sim.StepResult, error)
+	State() domain.SimState
+}
+
 type Server struct {
-	st *store.Store
+	st      *store.Store
+	control Control
 }
 
 func New(st *store.Store) http.Handler {
-	s := &Server{st: st}
+	return NewWithControl(st, nil)
+}
+
+func NewWithControl(st *store.Store, control Control) http.Handler {
+	s := &Server{st: st, control: control}
 	r := chi.NewRouter()
 
 	staticFS, err := fs.Sub(staticFiles, "static")
@@ -243,10 +256,23 @@ func (s *Server) simPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if s.control != nil {
+		state = s.control.State()
+	}
 	SimPage(user, state, s.budgetRows()).Render(r.Context(), w)
 }
 
 func (s *Server) setRunning(w http.ResponseWriter, r *http.Request, running bool) {
+	if s.control != nil {
+		if running {
+			s.control.Resume()
+		} else {
+			s.control.Pause()
+		}
+		http.Redirect(w, r, "/sim", http.StatusSeeOther)
+		return
+	}
+
 	state, err := s.st.SimState()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -264,6 +290,15 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request)  { s.setRunning(w
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) { s.setRunning(w, r, true) }
 
 func (s *Server) step(w http.ResponseWriter, r *http.Request) {
+	if s.control != nil {
+		if _, err := s.control.StepOnce(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, "/sim", http.StatusSeeOther)
+		return
+	}
+
 	state, err := s.st.SimState()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

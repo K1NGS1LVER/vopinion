@@ -20,7 +20,7 @@ templ SimPage(user *domain.Account, state domain.SimState, budget []budgetRow) {
 			<h1>simulation</h1>
 			<div class="stats">
 				<span><strong>{ fmt.Sprint(state.Tick) }</strong> tick</span>
-				<span><strong>{ fmt.Sprint(state.Running) }</strong> running</span>
+				<span><strong>{ stateWord(state.Running) }</strong> state</span>
 				<span><strong>{ fmt.Sprintf("%.2f", state.Speed) }</strong> speed</span>
 				<span><strong>{ fmt.Sprint(state.RNGSeed) }</strong> seed</span>
 			</div>
@@ -32,7 +32,7 @@ templ SimPage(user *domain.Account, state domain.SimState, budget []budgetRow) {
 				}
 				<form method="post" action="/sim/step" class="inline"><button type="submit">step +1</button></form>
 			</div>
-			<p class="muted">the run loop lives in <code>vopinion run</code>; these controls change persisted state.</p>
+			<p class="muted">with <code>serve --sim</code> these controls drive the live engine; otherwise they change persisted state for <code>vopinion run</code>.</p>
 		</section>
 		<section class="budget">
 			<h2>token ledger today</h2>

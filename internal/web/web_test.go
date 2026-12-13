@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"vopinion/internal/embed"
+	"vopinion/internal/llm"
+	"vopinion/internal/sim"
 	"vopinion/internal/store"
 	"vopinion/internal/web"
 )
@@ -254,5 +258,74 @@ func TestFeedStrategySelection(t *testing.T) {
 	}
 	if !strings.Contains(body, "feed: hot") {
 		t.Fatal("strategy not reflected in the page")
+	}
+}
+
+type webCompleter struct{}
+
+func (webCompleter) Complete(context.Context, llm.Request, llm.CallOptions) (llm.Response, error) {
+	return llm.Response{
+		Text:  `{"mood":"ok","actions":[{"type":"CREATE_POST","text":"web control post"}]}`,
+		Usage: llm.Usage{InputTokens: 50, OutputTokens: 10},
+	}, nil
+}
+
+func TestSimControlsDriveTheEngine(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "webctrl.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	engine, err := sim.NewEngine(st, &sim.Deps{
+		Store:    st,
+		LLM:      webCompleter{},
+		Embedder: embed.NewHash(32),
+	}, sim.EngineOptions{
+		Seed:                5,
+		TickDuration:        time.Millisecond,
+		BaseIntervalTicks:   1,
+		MaxActionsPerTick:   12,
+		TargetCooldownTicks: 1,
+	})
+	if err != nil {
+		t.Fatalf("engine: %v", err)
+	}
+
+	srv := httptest.NewServer(web.NewWithControl(st, engine))
+	defer srv.Close()
+
+	status, body := get(t, srv.URL+"/sim")
+	if status != http.StatusOK || !strings.Contains(body, "running") {
+		t.Fatalf("sim page should show the engine running: %d", status)
+	}
+
+	if status, _ := postForm(t, srv.URL+"/sim/pause", url.Values{}, nil); status != http.StatusOK {
+		t.Fatalf("pause status = %d", status)
+	}
+	if !engine.Paused() {
+		t.Fatal("engine did not pause through the web UI")
+	}
+
+	_, body = get(t, srv.URL+"/sim")
+	if !strings.Contains(body, "paused") {
+		t.Fatalf("sim page should show paused:\n%s", body)
+	}
+
+	if status, _ := postForm(t, srv.URL+"/sim/step", url.Values{}, nil); status != http.StatusOK {
+		t.Fatalf("step status = %d", status)
+	}
+	if engine.Tick() != 1 {
+		t.Fatalf("engine tick = %d, want 1", engine.Tick())
+	}
+
+	if status, _ := postForm(t, srv.URL+"/sim/resume", url.Values{}, nil); status != http.StatusOK {
+		t.Fatalf("resume status = %d", status)
+	}
+	if engine.Paused() {
+		t.Fatal("engine did not resume through the web UI")
 	}
 }

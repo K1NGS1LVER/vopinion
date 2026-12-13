@@ -25,3 +25,10 @@ func age(t time.Time) string {
 func strategies() []string {
 	return []string{"mixed", "hot", "chronological", "random", "interest"}
 }
+
+func stateWord(running bool) string {
+	if running {
+		return "running"
+	}
+	return "paused"
+}

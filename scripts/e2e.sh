@@ -7,12 +7,15 @@ BIN="$WORK/vopinion"
 DB="$WORK/e2e.db"
 LOG="$WORK/serve.log"
 PID=""
+PID2=""
 
 cleanup() {
-  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-    kill "$PID" 2>/dev/null || true
-    wait "$PID" 2>/dev/null || true
-  fi
+  for pid in "$PID" "$PID2"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -157,6 +160,28 @@ done
 [ "$MEDIA_STATUS" = "ready" ] || fail "media status stuck at $MEDIA_STATUS"
 curl -sf "$BASE/api/media/$MEDIA_ID/raw" | head -c 4 | grep -q "<svg" || fail "media raw is not an svg"
 pass "media generated via library tier"
+
+echo "== e2e: serve --sim =="
+PORT2="$(pick_port)"
+"$BIN" serve --addr "127.0.0.1:$PORT2" --db "$WORK/sim.db" --sim --local --sim-tick 50ms \
+  >"$WORK/sim-serve.log" 2>&1 &
+PID2=$!
+ready=0
+for _ in $(seq 1 100); do
+  if curl -sf "http://127.0.0.1:$PORT2/healthz" >/dev/null 2>&1; then ready=1; break; fi
+  sleep 0.1
+done
+[ "$ready" = "1" ] || fail "sim server did not start: $(cat "$WORK/sim-serve.log")"
+sleep 1.2
+check "engine advances" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==True and d['Tick']>0"
+curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/pause" >/dev/null || fail "pause failed"
+check "engine paused" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==False"
+curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/resume" >/dev/null || fail "resume failed"
+check "engine resumed" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==True"
+kill "$PID2" 2>/dev/null || true
+wait "$PID2" 2>/dev/null || true
+PID2=""
+pass "serve --sim drives the engine"
 
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"

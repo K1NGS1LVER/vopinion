@@ -17,6 +17,7 @@ import (
 type Options struct {
 	StrictAuth bool
 	Media      *media.Queue
+	Control    SimControl
 }
 
 type Server struct {
@@ -52,6 +53,9 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Get("/posts/{id}/verify", s.verifyPost)
 		r.Get("/events", s.events)
 		r.Get("/sim", s.sim)
+		r.Post("/sim/pause", s.simPause)
+		r.Post("/sim/resume", s.simResume)
+		r.Post("/sim/step", s.simStep)
 
 		r.Post("/posts", s.createPost)
 		r.Post("/posts/{id}/like", s.likePost)
@@ -174,6 +178,10 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sim(w http.ResponseWriter, r *http.Request) {
+	if ctrl := s.control(); ctrl != nil {
+		writeJSON(w, http.StatusOK, ctrl.State())
+		return
+	}
 	st, err := s.st.SimState()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

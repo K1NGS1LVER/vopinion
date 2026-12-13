@@ -572,7 +572,8 @@ func turnCmd() *cobra.Command {
 
 func serveCmd() *cobra.Command {
 	var addr, dbPath, mediaLocal string
-	var seed, strict, withWeb bool
+	var seed, strict, withWeb, simMode, localOnly bool
+	var simTick time.Duration
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the API server",
@@ -589,7 +590,7 @@ func serveCmd() *cobra.Command {
 				}
 				seed = false
 			}
-			sim, err := st.EnsureSimState(42)
+			simState, err := st.EnsureSimState(42)
 			if err != nil {
 				return err
 			}
@@ -600,7 +601,8 @@ func serveCmd() *cobra.Command {
 			fmt.Printf("  db:       %s\n", dbPath)
 			fmt.Printf("  accounts: %d\n", accts)
 			fmt.Printf("  posts:    %d\n", posts)
-			fmt.Printf("  sim:      tick=%d running=%v seed=%d\n", sim.Tick, sim.Running, sim.RNGSeed)
+			fmt.Printf("  sim:      tick=%d running=%v seed=%d engine=%v\n",
+				simState.Tick, simState.Running, simState.RNGSeed, simMode)
 			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -609,14 +611,42 @@ func serveCmd() *cobra.Command {
 			queue.Start(ctx, 1)
 			defer queue.Close()
 
-			apiHandler := api.NewWithOptions(st, api.Options{StrictAuth: strict, Media: queue})
+			var control api.SimControl
+			if simMode {
+				cfgs := buildProviders(localOnly)
+				gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
+				pool := llm.NewPool(cfgs, gov, nil, llm.DefaultOptions())
+
+				engine, err := sim.NewEngine(st, &sim.Deps{
+					Store:    st,
+					LLM:      pool,
+					Embedder: embed.NewOllama("", ""),
+					Media:    queue,
+				}, sim.EngineOptions{
+					Seed:              simState.RNGSeed,
+					TickDuration:      simTick,
+					MaxActionsPerTick: 12,
+				})
+				if err != nil {
+					return err
+				}
+				go func() { _ = engine.Run(ctx, nil) }()
+				control = engine
+				fmt.Printf("  engine:   running (tick %s, providers=%v)\n", simTick, pool.Providers())
+			}
+
+			apiHandler := api.NewWithOptions(st, api.Options{
+				StrictAuth: strict,
+				Media:      queue,
+				Control:    control,
+			})
 
 			var handler http.Handler = apiHandler
 			if withWeb {
 				mux := http.NewServeMux()
 				mux.Handle("/api/", apiHandler)
 				mux.Handle("/healthz", apiHandler)
-				mux.Handle("/", web.New(st))
+				mux.Handle("/", web.NewWithControl(st, control))
 				mux.Handle("/mcp", mcp.HTTPHandler(st, "dan"))
 				handler = mux
 			}
@@ -641,6 +671,9 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&seed, "seed", true, "seed demo accounts and posts if the database is empty")
 	cmd.Flags().BoolVar(&strict, "strict-auth", false, "require a session or bearer token for writes")
 	cmd.Flags().BoolVar(&withWeb, "web", true, "serve the HTML interface at /")
+	cmd.Flags().BoolVar(&simMode, "sim", false, "run the simulation engine inside serve")
+	cmd.Flags().BoolVar(&localOnly, "local", false, "with --sim, use only local Ollama")
+	cmd.Flags().DurationVar(&simTick, "sim-tick", 2*time.Second, "with --sim, real time per tick")
 	cmd.Flags().StringVar(&mediaLocal, "media-local-cmd", "", "optional local image command using {prompt} and {out}")
 	return cmd
 }
