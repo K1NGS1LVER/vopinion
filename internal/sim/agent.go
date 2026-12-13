@@ -167,18 +167,18 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 	}
 	result.Decision = decision
 
-	applied, err := d.ApplyDecision(acct, decision, now)
+	applied, err := d.ApplyDecision(ctx, acct, decision, now)
 	if err != nil {
 		return result, err
 	}
 	result.Applied = applied
 
-	d.rememberObservation(acct.ID, perceived, now)
+	d.rememberObservation(ctx, acct.ID, perceived, now)
 
 	return result, nil
 }
 
-func (d *Deps) ApplyDecision(agent domain.Account, decision domain.Decision, now time.Time) ([]AppliedAction, error) {
+func (d *Deps) ApplyDecision(ctx context.Context, agent domain.Account, decision domain.Decision, now time.Time) ([]AppliedAction, error) {
 	d.applyDefaults()
 	applied := make([]AppliedAction, 0, len(decision.Actions))
 	for _, a := range decision.Actions {
@@ -194,7 +194,7 @@ func (d *Deps) ApplyDecision(agent domain.Account, decision domain.Decision, now
 		}
 		applied = append(applied, res)
 		if !res.Skipped {
-			d.rememberAction(agent.ID, res, now)
+			d.rememberAction(ctx, agent.ID, res, now)
 		}
 	}
 	return applied, nil
@@ -243,16 +243,16 @@ func (d *Deps) perceive(accountID string) ([]domain.PostView, error) {
 	return out, nil
 }
 
-func (d *Deps) rememberObservation(accountID string, posts []domain.PostView, now time.Time) {
+func (d *Deps) rememberObservation(ctx context.Context, accountID string, posts []domain.PostView, now time.Time) {
 	text := "I checked the timeline and it was empty."
 	if len(posts) > 0 {
 		text = fmt.Sprintf("I scrolled the timeline (%d posts). Latest from @%s: %s",
 			len(posts), posts[0].Handle, truncateText(posts[0].Text, 120))
 	}
-	d.writeMemory(accountID, domain.MemoryObservation, text, 4, now)
+	d.writeMemory(ctx, accountID, domain.MemoryObservation, text, 4, now)
 }
 
-func (d *Deps) rememberAction(accountID string, a AppliedAction, now time.Time) {
+func (d *Deps) rememberAction(ctx context.Context, accountID string, a AppliedAction, now time.Time) {
 	text := "I " + a.Summary
 	importance := 5.0
 	switch a.Action.Type {
@@ -265,10 +265,10 @@ func (d *Deps) rememberAction(accountID string, a AppliedAction, now time.Time) 
 	case domain.ActionLikePost, domain.ActionRepost:
 		importance = 3
 	}
-	d.writeMemory(accountID, domain.MemoryAction, text, importance, now)
+	d.writeMemory(ctx, accountID, domain.MemoryAction, text, importance, now)
 }
 
-func (d *Deps) writeMemory(accountID string, kind domain.MemoryKind, text string, importance float64, now time.Time) {
+func (d *Deps) writeMemory(ctx context.Context, accountID string, kind domain.MemoryKind, text string, importance float64, now time.Time) {
 	m := domain.Memory{
 		ID:         domain.NewID("m"),
 		AccountID:  accountID,
@@ -279,7 +279,7 @@ func (d *Deps) writeMemory(accountID string, kind domain.MemoryKind, text string
 		LastAccess: now,
 	}
 	if d.Embedder != nil {
-		if v, err := d.Embedder.Embed(context.Background(), text); err == nil {
+		if v, err := d.Embedder.Embed(ctx, text); err == nil {
 			m.Embedding = v
 		}
 	}

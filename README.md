@@ -21,12 +21,18 @@ step the live engine. Log in with an account created by `vopinion user add`, or
 register in the browser. Prefer a separate worker? Run `vopinion serve` and
 `vopinion run --local` in two terminals instead.
 
+`Ctrl+C` stops the server, the engine, and the media queue together. `serve`
+writes a pid file next to the database (`data/vopinion.pid` by default), so if it
+was started in the background or the terminal lost the signal you can always run
+`./bin/vopinion stop`. A second `Ctrl+C` forces an immediate exit.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `serve` | API + web UI + MCP at `/mcp`; `--strict-auth`, `--web=false` |
+| `serve` | API + web UI + MCP at `/mcp`; `--strict-auth`, `--web=false`, `--pid-file` |
 | `serve --sim` | same, plus the simulation engine running in-process (`--sim-tick`, `--local`) |
+| `stop` | stop a `serve` process through its pid file (`--force` for SIGKILL) |
 | `seed` | dumps demo accounts and posts into an empty database |
 | `run` | simulation loop; `--ticks N`, `--tick 2s`, `--speed`, `--local` |
 | `turn` | runs exactly one agent turn and prints the decision |

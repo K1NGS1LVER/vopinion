@@ -317,6 +317,88 @@ func TestRunTurnPropagatesLLMError(t *testing.T) {
 	}
 }
 
+type spyEmbedder struct {
+	mu          sync.Mutex
+	calls       int
+	sawCanceled bool
+}
+
+func (s *spyEmbedder) Embed(ctx context.Context, _ string) ([]float32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if ctx.Err() != nil {
+		s.sawCanceled = true
+	}
+	return []float32{1}, nil
+}
+
+func TestRunTurnPropagatesCancellationToEmbeddings(t *testing.T) {
+	_, d, _, acct := testDeps(t)
+	spy := &spyEmbedder{}
+	d.Embedder = spy
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := d.RunTurn(ctx, acct.ID); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if spy.calls == 0 {
+		t.Fatal("embedder was never called")
+	}
+	if !spy.sawCanceled {
+		t.Fatal("embedding used a live context after cancellation")
+	}
+}
+
+type blockingEmbedder struct {
+	started chan struct{}
+}
+
+func (b *blockingEmbedder) Embed(ctx context.Context, _ string) ([]float32, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRunTurnUnblocksOnCancel(t *testing.T) {
+	_, d, _, acct := testDeps(t)
+	emb := &blockingEmbedder{started: make(chan struct{}, 4)}
+	d.Embedder = emb
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.RunTurn(ctx, acct.ID)
+		done <- err
+	}()
+
+	select {
+	case <-emb.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("embedder never started")
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("turn: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunTurn did not return after cancellation; embedding is not cancellable")
+	}
+}
+
 func TestRunTurnWritesObservationMemory(t *testing.T) {
 	st, d, _, acct := testDeps(t)
 	if _, err := d.RunTurn(context.Background(), acct.ID); err != nil {

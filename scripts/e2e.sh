@@ -178,10 +178,11 @@ curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/pause" >/dev/null || fail "pau
 check "engine paused" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==False"
 curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/resume" >/dev/null || fail "resume failed"
 check "engine resumed" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==True"
-kill "$PID2" 2>/dev/null || true
+[ -f "$WORK/sim.pid" ] || fail "pid file missing for the --sim server"
+"$BIN" stop --pid-file "$WORK/sim.pid" >/dev/null || fail "stop command failed"
 wait "$PID2" 2>/dev/null || true
 PID2=""
-pass "serve --sim drives the engine"
+pass "serve --sim drives the engine and stop shuts it down"
 
 echo "== e2e: sse =="
 SSE_OUT="$WORK/sse.log"

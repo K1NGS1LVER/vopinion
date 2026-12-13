@@ -70,6 +70,17 @@ per tick · per-target cooldown · seeded RNG for replay.
 
 Without these the sim converges on every agent replying to every post forever.
 
+## Shutdown
+
+`serve` owns a cancellable context. On SIGINT/SIGTERM it stops accepting work,
+shuts the HTTP server down with a 5 s timeout, then waits up to 3 s for the
+engine to return. A second signal forces `exit(130)`. The media queue and engine
+both watch the same context, and in-flight LLM calls (including memory
+embedding) receive it, so nothing survives the shutdown.
+
+A pid file is written next to the database, so `vopinion stop` can terminate a
+process whose terminal lost the signal — the failure mode that leaves GPUs busy.
+
 ## Storage
 
 SQLite, single writer (`SetMaxOpenConns(1)`), WAL, foreign keys on.

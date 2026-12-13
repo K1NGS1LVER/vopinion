@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"vopinion/internal/llm"
 	"vopinion/internal/mcp"
 	"vopinion/internal/media"
+	srvpkg "vopinion/internal/server"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
 	"vopinion/internal/tui"
@@ -44,7 +47,7 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd(), replayCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd(), userCmd(), tokenCmd(), mcpCmd(), replayCmd(), stopCmd())
 	return root
 }
 
@@ -571,7 +574,7 @@ func turnCmd() *cobra.Command {
 }
 
 func serveCmd() *cobra.Command {
-	var addr, dbPath, mediaLocal string
+	var addr, dbPath, mediaLocal, pidFile string
 	var seed, strict, withWeb, simMode, localOnly bool
 	var simTick time.Duration
 	cmd := &cobra.Command{
@@ -603,15 +606,39 @@ func serveCmd() *cobra.Command {
 			fmt.Printf("  posts:    %d\n", posts)
 			fmt.Printf("  sim:      tick=%d running=%v seed=%d engine=%v\n",
 				simState.Tick, simState.Running, simState.RNGSeed, simMode)
-			fmt.Printf("  try:      http://localhost%s/api/timeline\n", addr)
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
+			baseURL := "http://" + addr
+			if strings.HasPrefix(addr, ":") {
+				baseURL = "http://localhost" + addr
+			}
+			fmt.Printf("  try:      %s/api/timeline\n", baseURL)
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+
+			signals := make(chan os.Signal, 2)
+			signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+			defer signal.Stop(signals)
+			go func() {
+				<-signals
+				fmt.Fprintln(os.Stderr, "\nshutting down (press Ctrl+C again to force)")
+				cancel()
+				<-signals
+				fmt.Fprintln(os.Stderr, "forced exit")
+				os.Exit(130)
+			}()
+
+			if pidFile == "" {
+				pidFile = strings.TrimSuffix(dbPath, ".db") + ".pid"
+			}
+			writePIDFile(pidFile)
+			defer os.Remove(pidFile)
+			fmt.Printf("  pid:      %d (%s)\n", os.Getpid(), pidFile)
 
 			queue := media.NewQueue(st, buildMediaChain(mediaLocal), "media/generated")
 			queue.Start(ctx, 1)
 			defer queue.Close()
 
 			var control api.SimControl
+			var engineDone <-chan struct{}
 			if simMode {
 				cfgs := buildProviders(localOnly)
 				gov := llm.NewGovernor(st, llm.BudgetsFromConfigs(cfgs), nil)
@@ -630,7 +657,12 @@ func serveCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				go func() { _ = engine.Run(ctx, nil) }()
+				done := make(chan struct{})
+				go func() {
+					_ = engine.Run(ctx, nil)
+					close(done)
+				}()
+				engineDone = done
 				control = engine
 				fmt.Printf("  engine:   running (tick %s, providers=%v)\n", simTick, pool.Providers())
 			}
@@ -651,19 +683,21 @@ func serveCmd() *cobra.Command {
 				handler = mux
 			}
 
-			server := &http.Server{Addr: addr, Handler: handler}
-			go func() {
-				<-ctx.Done()
-				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = server.Shutdown(shutdownCtx)
-			}()
-
-			err = server.ListenAndServe()
-			if errors.Is(err, http.ErrServerClosed) {
-				return nil
-			}
-			return err
+			return srvpkg.Run(ctx, srvpkg.Config{
+				Addr:            addr,
+				Handler:         handler,
+				ShutdownTimeout: 5 * time.Second,
+				AfterShutdown: func() {
+					if engineDone == nil {
+						return
+					}
+					select {
+					case <-engineDone:
+					case <-time.After(3 * time.Second):
+						fmt.Fprintln(os.Stderr, "warning: engine did not stop within 3s")
+					}
+				},
+			})
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":8080", "listen address")
@@ -674,7 +708,65 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&simMode, "sim", false, "run the simulation engine inside serve")
 	cmd.Flags().BoolVar(&localOnly, "local", false, "with --sim, use only local Ollama")
 	cmd.Flags().DurationVar(&simTick, "sim-tick", 2*time.Second, "with --sim, real time per tick")
+	cmd.Flags().StringVar(&pidFile, "pid-file", "", "pid file (default: next to the database)")
 	cmd.Flags().StringVar(&mediaLocal, "media-local-cmd", "", "optional local image command using {prompt} and {out}")
+	return cmd
+}
+
+func writePIDFile(path string) {
+	if path == "" {
+		return
+	}
+	if dir := filepath.Dir(path); dir != "." && dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	_ = os.WriteFile(path, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644)
+}
+
+func stopCmd() *cobra.Command {
+	var pidFile string
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "stop",
+		Short: "Stop a serve process via its pid file",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return fmt.Errorf("no pid file at %s (is serve running?)", pidFile)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil {
+				return fmt.Errorf("invalid pid file %s: %w", pidFile, err)
+			}
+
+			proc, err := os.FindProcess(pid)
+			if err != nil {
+				return err
+			}
+
+			sig := syscall.SIGTERM
+			if force {
+				sig = syscall.SIGKILL
+			}
+			if err := proc.Signal(sig); err != nil {
+				_ = os.Remove(pidFile)
+				return fmt.Errorf("pid %d is not running", pid)
+			}
+
+			deadline := time.Now().Add(6 * time.Second)
+			for time.Now().Before(deadline) {
+				if err := proc.Signal(syscall.Signal(0)); err != nil {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			_ = os.Remove(pidFile)
+			fmt.Printf("stopped pid %d\n", pid)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&pidFile, "pid-file", "data/vopinion.pid", "pid file to read")
+	cmd.Flags().BoolVar(&force, "force", false, "send SIGKILL instead of SIGTERM")
 	return cmd
 }
 

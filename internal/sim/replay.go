@@ -55,7 +55,7 @@ func Replay(ctx context.Context, source, target *store.Store, deps *Deps) ([]Dec
 		now := ReplayTime(ev.Tick)
 		deps.Now = func() time.Time { return now }
 
-		applied, err := deps.ApplyDecision(acct, decision, now)
+		applied, err := deps.ApplyDecision(ctx, acct, decision, now)
 		if err != nil {
 			return out, err
 		}

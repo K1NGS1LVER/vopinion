@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -262,5 +264,71 @@ func TestSpikeRejectsUnknownProvider(t *testing.T) {
 	}
 	if err := cli("spike", "--provider", "groq", "--calls", "0"); err == nil {
 		t.Fatal("expected error for zero calls")
+	}
+}
+
+func TestWritePIDFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "vopinion.pid")
+	writePIDFile(path)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read pid file: %v", err)
+	}
+	want := strconv.Itoa(os.Getpid())
+	if strings.TrimSpace(string(data)) != want {
+		t.Fatalf("pid file = %q, want %q", data, want)
+	}
+}
+
+func TestStopCommand(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "serve.pid")
+
+	if err := cli("stop", "--pid-file", pidFile); err == nil {
+		t.Fatal("expected error when the pid file is missing")
+	}
+
+	proc := exec.Command("sleep", "30")
+	if err := proc.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	defer func() { _ = proc.Process.Kill() }()
+
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(proc.Process.Pid)+"\n"), 0o644); err != nil {
+		t.Fatalf("write pid file: %v", err)
+	}
+
+	out, err := captureStdout(t, func() error {
+		return cli("stop", "--pid-file", pidFile)
+	})
+	if err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if !strings.Contains(out, "stopped pid") {
+		t.Fatalf("output = %q", out)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = proc.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("process was not stopped")
+	}
+
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatal("pid file was not removed")
+	}
+
+	bad := filepath.Join(dir, "bad.pid")
+	if err := os.WriteFile(bad, []byte("not-a-pid\n"), 0o644); err != nil {
+		t.Fatalf("write bad pid: %v", err)
+	}
+	if err := cli("stop", "--pid-file", bad); err == nil {
+		t.Fatal("expected error for an invalid pid file")
 	}
 }
