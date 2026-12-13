@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
 	"vopinion/internal/api"
@@ -22,6 +23,7 @@ import (
 	"vopinion/internal/llm"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
+	"vopinion/internal/tui"
 )
 
 func main() {
@@ -38,8 +40,24 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd())
+	root.AddCommand(serveCmd(), seedCmd(), spikeCmd(), turnCmd(), runCmd(), evalCmd(), tuiCmd())
 	return root
+}
+
+func tuiCmd() *cobra.Command {
+	var server, actor string
+	cmd := &cobra.Command{
+		Use:   "tui",
+		Short: "Open the terminal client",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			program := tea.NewProgram(tui.New(tui.NewClient(server, actor)), tea.WithAltScreen())
+			_, err := program.Run()
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&server, "server", "http://localhost:8080", "API base URL")
+	cmd.Flags().StringVar(&actor, "as", "dan", "handle to act as")
+	return cmd
 }
 
 func evalCmd() *cobra.Command {
