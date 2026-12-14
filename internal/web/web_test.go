@@ -84,7 +84,7 @@ func TestFeedPageRenders(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d", status)
 	}
-	for _, want := range []string{"vopinion", "mayachen", "inference latency", "feed: mixed", "htmx.min.js"} {
+	for _, want := range []string{"vopinion", "mayachen", "inference latency", "For you", "What's happening", "Who to follow", "app.js"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("feed page missing %q", want)
 		}
@@ -167,7 +167,7 @@ func TestProfilePage(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d", status)
 	}
-	for _, want := range []string{"mayachen", "Maya Chen", "posts", "followers"} {
+	for _, want := range []string{"mayachen", "Maya Chen", "Posts", "Followers"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("profile missing %q", want)
 		}
@@ -184,7 +184,7 @@ func TestSimPageAndControls(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d", status)
 	}
-	for _, want := range []string{"simulation", "tick", "speed", "seed", "42"} {
+	for _, want := range []string{"Simulation", "tick", "seed", "42"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("sim page missing %q", want)
 		}
@@ -217,7 +217,7 @@ func TestRegisterAndLoginPages(t *testing.T) {
 	srv, st := newWebServer(t)
 
 	status, body := get(t, srv.URL+"/register")
-	if status != http.StatusOK || !strings.Contains(body, "create account") {
+	if status != http.StatusOK || !strings.Contains(body, "Create account") {
 		t.Fatalf("register page status=%d", status)
 	}
 
@@ -232,7 +232,7 @@ func TestRegisterAndLoginPages(t *testing.T) {
 	}
 
 	status, body = get(t, srv.URL+"/login")
-	if status != http.StatusOK || !strings.Contains(body, "log in") {
+	if status != http.StatusOK || !strings.Contains(body, "Log in") {
 		t.Fatalf("login page status=%d", status)
 	}
 }
@@ -256,7 +256,7 @@ func TestFeedStrategySelection(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d", status)
 	}
-	if !strings.Contains(body, "feed: hot") {
+	if !strings.Contains(body, "Trending") {
 		t.Fatal("strategy not reflected in the page")
 	}
 }

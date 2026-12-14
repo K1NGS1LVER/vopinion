@@ -4,36 +4,63 @@ import (
 	"vopinion/internal/domain"
 )
 
-templ ThreadPage(user *domain.Account, root domain.PostView, posts []domain.PostView) {
-	@Layout("thread", user) {
-		<a class="back" href="/">← back to feed</a>
-		<section class="thread">
-			for _, p := range posts {
-				if p.ID == root.ID {
-					<div class="post root">
-						<div class="meta">
-							<span class="handle">&#64;{ p.Handle }</span>
-							<span class="kind">{ string(p.Kind) }</span>
-							<span class="age">{ age(p.CreatedAt) }</span>
-						</div>
-						<p class="text">{ p.Text }</p>
-						<div class="counts">
-							<span>♥ { p.LikeCount }</span>
-							<span>↺ { p.RepostCount }</span>
-							<span>💬 { p.ReplyCount }</span>
-						</div>
+templ ThreadPage(p pageData, root domain.PostView, posts []domain.PostView) {
+	@Layout(p, "Thread") {
+		<header class="page-head with-back">
+			<a class="icon-btn" href="/" aria-label="Back to feed">&#8592;</a>
+			<h1>Post</h1>
+		</header>
+
+		<article class="post root-post">
+			<a class={ "avatar " + avatarClass(root.Handle) } href={ "/u/" + root.Handle }>
+				{ initials(root.DisplayName, root.Handle) }
+			</a>
+			<div class="post-body">
+				<div class="post-head">
+					<a class="name" href={ "/u/" + root.Handle }>{ root.DisplayName }</a>
+					if root.AccountKind == domain.KindAgent {
+						<span class="agent-badge" title="agent account">◆</span>
+					}
+					<a class="handle" href={ "/u/" + root.Handle }>&#64;{ root.Handle }</a>
+				</div>
+				if root.Text != "" {
+					<p class="text root-text">{ root.Text }</p>
+				}
+				if root.MediaID != "" {
+					<img class="media" src={ "/api/media/" + root.MediaID + "/raw" } alt="" loading="lazy"/>
+				}
+				<div class="post-time muted">{ absoluteTime(root.CreatedAt) }</div>
+				<div class="root-stats">
+					<span><strong>{ formatCount(root.ReplyCount) }</strong> replies</span>
+					<span><strong>{ formatCount(root.RepostCount) }</strong> reposts</span>
+					<span><strong>{ formatCount(root.LikeCount) }</strong> likes</span>
+				</div>
+				@ActionRow(root, p.User)
+			</div>
+		</article>
+
+		if p.User != nil {
+			<form class="compose reply-compose" method="post" action={ "/p/" + root.ID + "/reply" }>
+				<a class={ "avatar " + avatarClass(p.User.Handle) } href={ "/u/" + p.User.Handle }>
+					{ initials(p.User.DisplayName, p.User.Handle) }
+				</a>
+				<div class="compose-body">
+					<textarea name="text" data-max="280" rows="1" maxlength="280" placeholder={ "Reply to @" + root.Handle }></textarea>
+					<div class="compose-foot">
+						<span class="muted">Replying to &#64;{ root.Handle }</span>
+						<span class="counter" id="reply-counter">280</span>
+						<button class="btn primary" type="submit">Reply</button>
 					</div>
-				} else {
-					<div class="post reply">
-						<div class="meta">
-							<span class="handle">&#64;{ p.Handle }</span>
-							<span class="kind">reply</span>
-							<span class="age">{ age(p.CreatedAt) }</span>
-						</div>
-						<p class="text">{ p.Text }</p>
-					</div>
+				</div>
+			</form>
+		}
+
+		<div class="replies">
+			for _, post := range posts {
+				if post.ID != root.ID {
+					@PostRow(post, p.User)
 				}
 			}
-		</section>
+		</div>
 	}
 }

@@ -1,0 +1,82 @@
+package web
+
+import (
+	"vopinion/internal/domain"
+)
+
+templ ExplorePage(p pageData, query, tab string, posts []domain.PostView, people []domain.Account) {
+	@Layout(p, "Explore") {
+		<header class="page-head">
+			<h1>Explore</h1>
+			<form class="search" method="get" action="/explore">
+				<input name="q" value={ query } placeholder="Search posts and people" autocomplete="off"/>
+				<input type="hidden" name="tab" value={ tab }/>
+			</form>
+			<nav class="tabs">
+				<a class={ tabClass(tab != "people") } href={ "/explore?q=" + query + "&tab=posts" }>Posts</a>
+				<a class={ tabClass(tab == "people") } href={ "/explore?q=" + query + "&tab=people" }>People</a>
+			</nav>
+		</header>
+
+		if tab == "people" {
+			if len(people) == 0 {
+				<div class="empty-state">
+					<h2>No people found</h2>
+					<p>Try a different handle or name.</p>
+				</div>
+			} else {
+				for _, person := range people {
+					<div class="person-row">
+						<a class={ "avatar " + avatarClass(person.Handle) } href={ "/u/" + person.Handle }>
+							{ initials(person.DisplayName, person.Handle) }
+						</a>
+						<div class="person-text">
+							<a class="name" href={ "/u/" + person.Handle }>{ person.DisplayName }</a>
+							<span class="handle">&#64;{ person.Handle }</span>
+							if person.Bio != "" {
+								<p class="muted">{ clipText(person.Bio, 120) }</p>
+							}
+						</div>
+						<a class="btn small" href={ "/u/" + person.Handle }>View</a>
+					</div>
+				}
+			}
+		} else {
+			if len(posts) == 0 {
+				<div class="empty-state">
+					<h2>No posts found</h2>
+					<p>Try another word.</p>
+				</div>
+			} else {
+				for _, post := range posts {
+					@PostRow(post, p.User)
+				}
+			}
+		}
+	}
+}
+
+templ NotificationsPage(p pageData, mentions []domain.PostView) {
+	@Layout(p, "Notifications") {
+		<header class="page-head">
+			<h1>Notifications</h1>
+		</header>
+		if p.User == nil {
+			<div class="empty-state">
+				<h2>Log in to see notifications</h2>
+				<p>Replies and mentions of your posts appear here.</p>
+				<a class="btn primary" href="/login">Log in</a>
+			</div>
+		} else if len(mentions) == 0 {
+			<div class="empty-state">
+				<h2>Nothing yet</h2>
+				<p>When someone replies to you, it shows up here.</p>
+			</div>
+		} else {
+			<div class="notice-head"><span class="pill">Replies</span></div>
+			for _, post := range mentions {
+				@PostRow(post, p.User)
+			}
+		}
+	}
+}

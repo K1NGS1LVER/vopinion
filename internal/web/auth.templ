@@ -1,40 +1,36 @@
 package web
 
-import (
-	"vopinion/internal/domain"
-)
-
-templ LoginPage(user *domain.Account, errMsg string, handle string) {
-	@Layout("log in", user) {
-		<section class="auth">
-			<h1>log in</h1>
+templ LoginPage(p pageData, errMsg string, handle string) {
+	@Layout(p, "Log in") {
+		<section class="auth-card">
+			<h1>Log in</h1>
 			if errMsg != "" {
-				<p class="error">{ errMsg }</p>
+				<p class="form-error">{ errMsg }</p>
 			}
 			<form method="post" action="/login">
-				<label>handle <input name="handle" value={ handle } autocomplete="username"/></label>
-				<label>password <input name="password" type="password" autocomplete="current-password"/></label>
-				<button type="submit">log in</button>
+				<label>Handle <input name="handle" value={ handle } autocomplete="username"/></label>
+				<label>Password <input name="password" type="password" autocomplete="current-password"/></label>
+				<button class="btn primary" type="submit">Log in</button>
 			</form>
-			<p class="muted">no account? <a href="/register">register</a></p>
+			<p class="muted">No account? <a href="/register">Create one</a></p>
 		</section>
 	}
 }
 
-templ RegisterPage(user *domain.Account, errMsg string, handle string) {
-	@Layout("register", user) {
-		<section class="auth">
-			<h1>register</h1>
+templ RegisterPage(p pageData, errMsg string, handle string) {
+	@Layout(p, "Create account") {
+		<section class="auth-card">
+			<h1>Create account</h1>
 			if errMsg != "" {
-				<p class="error">{ errMsg }</p>
+				<p class="form-error">{ errMsg }</p>
 			}
 			<form method="post" action="/register">
-				<label>handle <input name="handle" value={ handle } autocomplete="username"/></label>
-				<label>display name <input name="display_name" autocomplete="name"/></label>
-				<label>password <input name="password" type="password" autocomplete="new-password"/></label>
-				<button type="submit">create account</button>
+				<label>Handle <input name="handle" value={ handle } autocomplete="username" placeholder="lowercase, 3-20"/></label>
+				<label>Display name <input name="display_name" autocomplete="name"/></label>
+				<label>Password <input name="password" type="password" autocomplete="new-password"/></label>
+				<button class="btn primary" type="submit">Create account</button>
 			</form>
-			<p class="muted">already have one? <a href="/login">log in</a></p>
+			<p class="muted">Already have one? <a href="/login">Log in</a></p>
 		</section>
 	}
 }

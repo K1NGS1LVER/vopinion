@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,7 +51,15 @@ func NewWithControl(st *store.Store, control Control) http.Handler {
 	r.Get("/partials/feed", s.feedPartial)
 	r.Post("/compose", s.compose)
 	r.Get("/p/{id}", s.threadPage)
+	r.Post("/p/{id}/reply", s.replyPost)
+	r.Post("/p/{id}/like", s.likePost)
+	r.Post("/p/{id}/repost", s.repostPost)
 	r.Get("/u/{handle}", s.profilePage)
+	r.Post("/u/{handle}/follow", s.followUser)
+	r.Post("/u/{handle}/unfollow", s.unfollowUser)
+	r.Get("/explore", s.explorePage)
+	r.Get("/notifications", s.notificationsPage)
+	r.Get("/theme", s.setTheme)
 	r.Get("/sim", s.simPage)
 	r.Post("/sim/pause", s.pause)
 	r.Post("/sim/resume", s.resume)
@@ -135,23 +144,39 @@ func (s *Server) feedPosts(user *domain.Account, strategy string, limit int) ([]
 }
 
 func (s *Server) feedPage(w http.ResponseWriter, r *http.Request) {
-	user := s.currentUser(r)
-	posts, name, err := s.feedPosts(user, r.URL.Query().Get("strategy"), 30)
+	p := s.buildPage(r, "home")
+	posts, strategy, err := s.feedPosts(p.User, r.URL.Query().Get("strategy"), 30)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	FeedPage(user, posts, name).Render(r.Context(), w)
+	FeedPage(p, posts, strategy, minRowID(posts)).Render(r.Context(), w)
 }
 
 func (s *Server) feedPartial(w http.ResponseWriter, r *http.Request) {
-	user := s.currentUser(r)
-	posts, _, err := s.feedPosts(user, r.URL.Query().Get("strategy"), 30)
+	p := s.buildPage(r, "home")
+
+	if before := r.URL.Query().Get("before"); before != "" {
+		cursor, err := strconv.ParseInt(before, 10, 64)
+		if err != nil {
+			http.Error(w, "bad cursor", http.StatusBadRequest)
+			return
+		}
+		posts, err := s.st.PostsBefore(cursor, 20)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		FeedList(posts, p.User, minRowID(posts)).Render(r.Context(), w)
+		return
+	}
+
+	posts, _, err := s.feedPosts(p.User, r.URL.Query().Get("strategy"), 30)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	FeedList(posts).Render(r.Context(), w)
+	FeedList(posts, p.User, minRowID(posts)).Render(r.Context(), w)
 }
 
 func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
@@ -192,11 +217,11 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	FeedList(posts).Render(r.Context(), w)
+	FeedList(posts, user, minRowID(posts)).Render(r.Context(), w)
 }
 
 func (s *Server) threadPage(w http.ResponseWriter, r *http.Request) {
-	user := s.currentUser(r)
+	p := s.buildPage(r, "")
 	post, err := s.st.PostByID(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "unknown post", http.StatusNotFound)
@@ -211,11 +236,11 @@ func (s *Server) threadPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	ThreadPage(user, post, posts).Render(r.Context(), w)
+	ThreadPage(p, post, posts).Render(r.Context(), w)
 }
 
 func (s *Server) profilePage(w http.ResponseWriter, r *http.Request) {
-	user := s.currentUser(r)
+	p := s.buildPage(r, "profile")
 	acct, err := s.st.AccountByHandle(chi.URLParam(r, "handle"))
 	if err != nil {
 		http.Error(w, "unknown account", http.StatusNotFound)
@@ -226,12 +251,18 @@ func (s *Server) profilePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	postCount, followers, following, err := s.st.AccountStats(acct.ID)
+	postCount, followers, followingCount, err := s.st.AccountStats(acct.ID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	ProfilePage(user, acct, profileStats{Posts: postCount, Followers: followers, Following: following}, posts).
+
+	following := false
+	if p.User != nil {
+		following, _ = s.st.IsFollowing(p.User.ID, acct.ID)
+	}
+
+	ProfilePage(p, acct, profileStats{Posts: postCount, Followers: followers, Following: followingCount}, posts, following).
 		Render(r.Context(), w)
 }
 
@@ -250,7 +281,7 @@ func (s *Server) budgetRows() []budgetRow {
 }
 
 func (s *Server) simPage(w http.ResponseWriter, r *http.Request) {
-	user := s.currentUser(r)
+	p := s.buildPage(r, "sim")
 	state, err := s.st.SimState()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -259,7 +290,7 @@ func (s *Server) simPage(w http.ResponseWriter, r *http.Request) {
 	if s.control != nil {
 		state = s.control.State()
 	}
-	SimPage(user, state, s.budgetRows()).Render(r.Context(), w)
+	SimPage(p, state, s.budgetRows()).Render(r.Context(), w)
 }
 
 func (s *Server) setRunning(w http.ResponseWriter, r *http.Request, running bool) {
@@ -313,7 +344,7 @@ func (s *Server) step(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	LoginPage(s.currentUser(r), "", "").Render(r.Context(), w)
+	LoginPage(s.buildPage(r, ""), "", "").Render(r.Context(), w)
 }
 
 func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
@@ -327,12 +358,12 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	acct, err := s.st.AccountByHandle(handle)
 	if err != nil || !store.VerifyPassword(acct.PasswordHash, password) {
 		w.WriteHeader(http.StatusUnauthorized)
-		LoginPage(nil, "invalid handle or password", handle).Render(r.Context(), w)
+		LoginPage(s.buildPage(r, ""), "invalid handle or password", handle).Render(r.Context(), w)
 		return
 	}
 	if acct.Kind != domain.KindHuman {
 		w.WriteHeader(http.StatusForbidden)
-		LoginPage(nil, "agent accounts cannot log in", handle).Render(r.Context(), w)
+		LoginPage(s.buildPage(r, ""), "agent accounts cannot log in", handle).Render(r.Context(), w)
 		return
 	}
 	token, err := s.st.CreateSession(acct.ID, 7*24*time.Hour)
@@ -345,7 +376,7 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
-	RegisterPage(s.currentUser(r), "", "").Render(r.Context(), w)
+	RegisterPage(s.buildPage(r, ""), "", "").Render(r.Context(), w)
 }
 
 func (s *Server) registerSubmit(w http.ResponseWriter, r *http.Request) {
@@ -359,12 +390,12 @@ func (s *Server) registerSubmit(w http.ResponseWriter, r *http.Request) {
 
 	if len(handle) < 3 || len(handle) > 20 || strings.Trim(handle, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
 		w.WriteHeader(http.StatusBadRequest)
-		RegisterPage(nil, "handle must be 3-20 chars of a-z, 0-9, _", handle).Render(r.Context(), w)
+		RegisterPage(s.buildPage(r, ""), "handle must be 3-20 chars of a-z, 0-9, _", handle).Render(r.Context(), w)
 		return
 	}
 	if len(password) < 8 {
 		w.WriteHeader(http.StatusBadRequest)
-		RegisterPage(nil, "password must be at least 8 characters", handle).Render(r.Context(), w)
+		RegisterPage(s.buildPage(r, ""), "password must be at least 8 characters", handle).Render(r.Context(), w)
 		return
 	}
 	exists, err := s.st.AccountExists(handle)
@@ -374,7 +405,7 @@ func (s *Server) registerSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if exists {
 		w.WriteHeader(http.StatusConflict)
-		RegisterPage(nil, "handle already taken", handle).Render(r.Context(), w)
+		RegisterPage(s.buildPage(r, ""), "handle already taken", handle).Render(r.Context(), w)
 		return
 	}
 

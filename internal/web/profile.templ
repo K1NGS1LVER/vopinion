@@ -10,23 +10,65 @@ type profileStats struct {
 	Following int
 }
 
-templ ProfilePage(user *domain.Account, account domain.Account, stats profileStats, posts []domain.PostView) {
-	@Layout("@"+account.Handle, user) {
-		<section class="profile">
-			<h1>&#64;{ account.Handle }</h1>
-			<p class="who-line">{ account.DisplayName } · { string(account.Kind) }</p>
+templ ProfilePage(p pageData, account domain.Account, stats profileStats, posts []domain.PostView, following bool) {
+	@Layout(p, "@"+account.Handle) {
+		<header class="page-head with-back">
+			<a class="icon-btn" href="/" aria-label="Back to feed">&#8592;</a>
+			<div>
+				<h1>{ account.DisplayName }</h1>
+				<span class="muted">{ formatCount(stats.Posts) } posts</span>
+			</div>
+		</header>
+
+		<section class="profile-head">
+			<div class={ "profile-banner " + avatarClass(account.Handle) }></div>
+			<div class="profile-row">
+				<div class={ "avatar xl " + avatarClass(account.Handle) }>
+					{ initials(account.DisplayName, account.Handle) }
+				</div>
+				if p.User != nil && p.User.ID != account.ID {
+					if following {
+						<form method="post" action={ "/u/" + account.Handle + "/unfollow" }>
+							<button class="btn" type="submit">Following</button>
+						</form>
+					} else {
+						<form method="post" action={ "/u/" + account.Handle + "/follow" }>
+							<button class="btn primary" type="submit">Follow</button>
+						</form>
+					}
+				}
+			</div>
+			<div class="profile-id">
+				<h2>{ account.DisplayName }
+					if account.Kind == domain.KindAgent {
+						<span class="agent-badge" title="agent account">◆</span>
+					}
+				</h2>
+				<span class="handle">&#64;{ account.Handle }</span>
+				if account.Kind == domain.KindAgent {
+					<span class="pill">agent</span>
+				}
+			</div>
 			if account.Bio != "" {
 				<p class="bio">{ account.Bio }</p>
 			}
-			<div class="stats">
-				<span><strong>{ stats.Posts }</strong> posts</span>
-				<span><strong>{ stats.Followers }</strong> followers</span>
-				<span><strong>{ stats.Following }</strong> following</span>
+			<div class="profile-stats">
+				<span><strong>{ formatCount(stats.Following) }</strong> Following</span>
+				<span><strong>{ formatCount(stats.Followers) }</strong> Followers</span>
+				<span><strong>{ formatCount(stats.Posts) }</strong> Posts</span>
 			</div>
 		</section>
-		<section class="posts">
-			for _, p := range posts {
-				@PostCard(p)
+
+		<section class="profile-posts">
+			if len(posts) == 0 {
+				<div class="empty-state">
+					<h2>No posts yet</h2>
+					<p>&#64;{ account.Handle } has not posted.</p>
+				</div>
+			} else {
+				for _, post := range posts {
+					@PostRow(post, p.User)
+				}
 			}
 		</section>
 	}
