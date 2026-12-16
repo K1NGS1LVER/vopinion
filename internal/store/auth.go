@@ -246,3 +246,35 @@ func (s *Store) VerifyPost(postID string) (PostVerification, error) {
 		time.Unix(created, 0), parent.String, quoted.String, sig)
 	return PostVerification{Signed: true, Valid: valid, Algorithm: "ed25519", Handle: handle}, nil
 }
+
+func (s *Store) AgentPostVerification() (checked, unverified int, err error) {
+	rows, err := s.db.Query(`SELECT p.id FROM posts p JOIN accounts a ON a.id = p.author_id WHERE a.kind = 'agent'`)
+	if err != nil {
+		return 0, 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, 0, err
+	}
+	_ = rows.Close()
+	for _, id := range ids {
+		v, err := s.VerifyPost(id)
+		if err != nil {
+			return checked, unverified, err
+		}
+		checked++
+		if !v.Signed || !v.Valid {
+			unverified++
+		}
+	}
+	return checked, unverified, nil
+}

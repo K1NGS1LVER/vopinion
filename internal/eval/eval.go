@@ -34,13 +34,18 @@ type Metrics struct {
 	DuplicateReplyPairs int `json:"duplicate_reply_pairs"`
 	MaxRepliesToOnePost int `json:"max_replies_to_one_post"`
 
-	TextDiversity      float64 `json:"text_diversity"`
-	ActionSuccess      float64 `json:"action_success"`
-	JSONValidity       float64 `json:"json_validity"`
-	ReplyConcentration float64 `json:"reply_concentration"`
-	TokensPerTurn      float64 `json:"tokens_per_turn"`
-	MetaLanguage       int     `json:"meta_language"`
-	StanceDiversity    float64 `json:"stance_diversity"`
+	AgentPostsChecked          int `json:"agent_posts_checked"`
+	UnverifiedAgentPosts       int `json:"unverified_agent_posts"`
+	MaxAmplificationsToOnePost int `json:"max_amplifications_to_one_post"`
+
+	TextDiversity              float64 `json:"text_diversity"`
+	ActionSuccess              float64 `json:"action_success"`
+	JSONValidity               float64 `json:"json_validity"`
+	ReplyConcentration         float64 `json:"reply_concentration"`
+	TokensPerTurn              float64 `json:"tokens_per_turn"`
+	MetaLanguage               int     `json:"meta_language"`
+	StanceDiversity            float64 `json:"stance_diversity"`
+	AmplificationConcentration float64 `json:"amplification_concentration"`
 }
 
 type Check struct {
@@ -146,6 +151,22 @@ func Run(ctx context.Context, st *store.Store, engine *sim.Engine, rec *Recorder
 	m.DuplicateReplyPairs = s.DuplicateReplyPairs
 	m.MaxRepliesToOnePost = s.MaxRepliesToOnePost
 
+	checked, unverified, err := st.AgentPostVerification()
+	if err != nil {
+		return Report{}, err
+	}
+	m.AgentPostsChecked = checked
+	m.UnverifiedAgentPosts = unverified
+
+	_, maxAmp, err := st.AmplificationStats()
+	if err != nil {
+		return Report{}, err
+	}
+	m.MaxAmplificationsToOnePost = maxAmp
+	if amps := m.Reposts + m.Quotes; amps > 0 {
+		m.AmplificationConcentration = float64(maxAmp) / float64(amps)
+	}
+
 	m.TextDiversity = 1
 	if s.TextPosts > 0 {
 		m.TextDiversity = float64(s.DistinctTexts) / float64(s.TextPosts)
@@ -218,6 +239,12 @@ func checks(m Metrics) []Check {
 		add("reply_concentration", m.ReplyConcentration, "<=", 0.50,
 			fmt.Sprintf("max %d of %d replies", m.MaxRepliesToOnePost, m.Replies))
 	}
+	if amps := m.Reposts + m.Quotes; amps >= 4 {
+		add("amplification_concentration", m.AmplificationConcentration, "<=", 0.65,
+			fmt.Sprintf("max %d of %d amplifications", m.MaxAmplificationsToOnePost, amps))
+	}
+	add("unverified_agent_posts", float64(m.UnverifiedAgentPosts), "==", 0,
+		fmt.Sprintf("%d of %d agent posts", m.UnverifiedAgentPosts, m.AgentPostsChecked))
 	add("meta_language", float64(m.MetaLanguage), "==", 0, "")
 	add("stance_diversity", m.StanceDiversity, ">=", 0.20, "")
 	if m.Turns > 0 {

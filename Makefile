@@ -1,12 +1,15 @@
 BIN := bin/vopinion
 
-.PHONY: build fmt vet test test-unit test-integration test-e2e test-docker generate clean docker-build docker-up docker-down
+.PHONY: build web-build web-test fmt vet test test-web test-unit test-integration test-eval test-e2e test-docker clean docker-build docker-up docker-down
 
-build:
+build: web-build
 	go build -o $(BIN) ./cmd/vopinion
 
-generate:
-	go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate ./internal/web
+web-build:
+	cd web && { [ -d node_modules ] || npm ci; } && npm run build
+
+web-test:
+	cd web && { [ -d node_modules ] || npm ci; } && npm run typecheck && npm run lint && npm test
 
 fmt:
 	gofmt -w ./cmd ./internal
@@ -14,7 +17,7 @@ fmt:
 vet:
 	go vet ./...
 
-test: test-unit test-integration test-eval test-e2e
+test: test-web test-unit test-integration test-eval test-e2e
 
 test-unit:
 	go test ./cmd/... ./internal/domain/... ./internal/store/... ./internal/embed/... ./internal/sim/... ./internal/eval/... ./internal/tui/... ./internal/web/... ./internal/mcp/... ./internal/media/... ./internal/server/...

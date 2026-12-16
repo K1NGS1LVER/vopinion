@@ -46,6 +46,9 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Get("/notifications", s.notifications)
 		r.Get("/timeline", s.timeline)
 		r.Get("/feed", s.feed)
+		r.Get("/trending", s.trending)
+		r.Get("/ui/rail", s.rail)
+		r.Get("/sim/usage", s.simUsage)
 		r.Get("/digest", s.digest)
 		r.Get("/openapi.json", s.openapi)
 		r.Get("/media/{id}", s.mediaMeta)
@@ -61,6 +64,7 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 
 		r.Post("/posts", s.createPost)
 		r.Post("/posts/{id}/like", s.likePost)
+		r.Post("/posts/{id}/repost", s.repostPost)
 		r.Post("/accounts/{handle}/follow", s.follow)
 		r.Delete("/accounts/{handle}/follow", s.unfollow)
 		r.Post("/agents/{handle}/token", s.issueToken)
@@ -142,10 +146,13 @@ type postDTO struct {
 	ParentID    string    `json:"parent_id,omitempty"`
 	RootID      string    `json:"root_id,omitempty"`
 	MediaID     string    `json:"media_id,omitempty"`
+	QuotedID    string    `json:"quoted_id,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	LikeCount   int       `json:"like_count"`
 	ReplyCount  int       `json:"reply_count"`
 	RepostCount int       `json:"repost_count"`
+	Liked       bool      `json:"liked"`
+	Reposted    bool      `json:"reposted"`
 }
 
 func toPostDTO(v domain.PostView) postDTO {
@@ -163,6 +170,7 @@ func toPostDTO(v domain.PostView) postDTO {
 		ParentID:    v.ParentID,
 		RootID:      v.RootID,
 		MediaID:     v.MediaID,
+		QuotedID:    v.QuotedID,
 		CreatedAt:   v.CreatedAt,
 		LikeCount:   v.LikeCount,
 		ReplyCount:  v.ReplyCount,
@@ -182,10 +190,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]postDTO, 0, len(posts))
-	for _, p := range posts {
-		out = append(out, toPostDTO(p))
-	}
+	out := s.postDTOs(posts, s.viewerAccount(r, ""))
 	writeJSON(w, http.StatusOK, map[string]any{"posts": out, "count": len(out)})
 }
 

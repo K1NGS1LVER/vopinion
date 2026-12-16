@@ -31,6 +31,41 @@ func (s *Store) HasLiked(accountID, postID string) (bool, error) {
 	return true, nil
 }
 
+func (s *Store) LikedSet(accountID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT post_id FROM likes WHERE account_id = ?`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RepostedSet(accountID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT quoted_id FROM posts
+		WHERE author_id = ? AND kind = 'repost' AND quoted_id IS NOT NULL`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) IsFollowing(followerID, followeeID string) (bool, error) {
 	var one int
 	err := s.db.QueryRow(`SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?`,

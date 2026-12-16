@@ -99,6 +99,22 @@ status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/posts/$CREAT
 pass "duplicate like rejected"
 
 check "post visible" "$BASE/api/timeline?limit=10" "any(p['text']=='e2e hello' for p in d['posts'])"
+check "liked flag" "$BASE/api/posts/$CREATED?viewer=mayachen" "d['liked']==True and d['reposted']==False"
+
+curl -sf -X POST "$BASE/api/posts/$CREATED/repost?as=mayachen" >/dev/null || fail "repost failed"
+pass "reposted post"
+status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/posts/$CREATED/repost?as=mayachen")"
+[ "$status" = "409" ] || fail "duplicate repost returned $status, want 409"
+check "reposted flag" "$BASE/api/posts/$CREATED?viewer=mayachen" "d['reposted']==True and d['repost_count']==1"
+check "repost entry" "$BASE/api/timeline?limit=20" "any(p['kind']=='repost' and p.get('quoted_id')=='$CREATED' for p in d['posts'])"
+
+FEED_NEXT="$(curl -sf "$BASE/api/feed?strategy=chronological&limit=2&viewer=dan" \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin)["next"])')"
+[ "${FEED_NEXT:-0}" -gt 0 ] || fail "feed cursor missing: $FEED_NEXT"
+check "feed cursor page" "$BASE/api/feed?strategy=chronological&before=$FEED_NEXT&limit=20" "d['count']>0 and all(p['row_id']<$FEED_NEXT for p in d['posts'])"
+status="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/feed?before=nope")"
+[ "$status" = "400" ] || fail "bad feed cursor returned $status, want 400"
+pass "feed pagination"
 
 echo "== e2e: follow =="
 curl -sf -X DELETE "$BASE/api/accounts/sk8rboi/follow?as=dan" >/dev/null || fail "unfollow failed"
@@ -137,18 +153,48 @@ check "human post unsigned" "$BASE/api/posts/$AUTH_POST/verify" "d['signed']==Fa
 echo "== e2e: web =="
 curl -sf "$BASE/" >"$WORK/index.html" || fail "web root failed"
 grep -q "vopinion" "$WORK/index.html" || fail "web shell missing"
-grep -q "mayachen" "$WORK/index.html" || fail "feed not rendered server-side"
-grep -q 'id="feed"' "$WORK/index.html" || fail "feed container missing"
-curl -sf "$BASE/partials/feed" | grep -q 'class="post"' || fail "feed partial empty"
-curl -sf "$BASE/u/mayachen" | grep -q "Maya Chen" || fail "profile page"
-curl -sf "$BASE/sim" | grep -q "Simulation" || fail "sim page"
-curl -sf "$BASE/explore?q=backup" | grep -q "backup" || fail "explore search"
-curl -sf "$BASE/notifications" | grep -q "Log in to see notifications" || fail "notifications page"
-curl -sf "$BASE/" | grep -q "What's happening" || fail "right rail"
-curl -s -o /dev/null -D "$WORK/theme.hdr" "$BASE/theme?set=dark&next=/" || fail "theme endpoint"
+grep -q '<div id="root">' "$WORK/index.html" || fail "react root missing"
+grep -q 'data-theme="dim"' "$WORK/index.html" || fail "default theme missing"
+JS_ASSET="$(grep -o '/static/app/assets/[^"]*\.js' "$WORK/index.html" | head -1)"
+CSS_ASSET="$(grep -o '/static/app/assets/[^"]*\.css' "$WORK/index.html" | head -1)"
+[ -n "$JS_ASSET" ] && [ -n "$CSS_ASSET" ] || fail "built asset references missing: $(cat "$WORK/index.html")"
+curl -sf "$BASE$JS_ASSET" >/dev/null || fail "js asset failed"
+curl -sf "$BASE$CSS_ASSET" | grep -q "color-scheme" || fail "css asset missing theme tokens"
+curl -sf "$BASE/static/app/favicon.svg" | grep -q "<svg" || fail "favicon missing"
+for route in /explore?q=backup /u/mayachen /sim /notifications /login /register /p/none /unknown; do
+  curl -sf "$BASE$route" | grep -q '<div id="root">' || fail "SPA shell missing at $route"
+done
+pass "SPA shell and assets served"
+
+curl -sf "$BASE/api/ui/rail?viewer=dan" >"$WORK/rail.json" || fail "rail api failed"
+python3 - "$WORK/rail.json" <<'PY_RAIL' || fail "rail api invalid"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert len(d["trending"]) > 0
+assert all(s["kind"] == "agent" for s in d["suggestions"])
+assert d["sim"]["RNGSeed"] == 42
+assert "in" in d["tokens"] and "out" in d["tokens"]
+PY_RAIL
+check "trending api" "$BASE/api/trending?limit=2&viewer=dan" "d['count']==2 and all('liked' in p and 'reposted' in p for p in d['posts'])"
+check "sim usage api" "$BASE/api/sim/usage" "isinstance(d['rows'], list) and 'in' in d and 'out' in d"
+pass "web rail and telemetry apis"
+
+curl -s -o /dev/null -D "$WORK/theme.hdr" "$BASE/theme?set=dark&next=/explore" || fail "theme endpoint"
 grep -qi "set-cookie: vp_theme=dark" "$WORK/theme.hdr" || fail "theme cookie"
-curl -sf "$BASE/static/app.css" | grep -q "color-scheme" || fail "css asset"
-pass "web pages render"
+grep -qi "^location: /explore" "$WORK/theme.hdr" || fail "theme redirect lost next"
+curl -sf -H 'Cookie: vp_theme=dark' "$BASE/" | grep -q 'data-theme="dark"' || fail "theme cookie not injected"
+curl -s -o /dev/null -D "$WORK/theme-bad.hdr" "$BASE/theme?set=dark&next=//evil.example" || fail "theme redirect failed"
+grep -qi "^location: /" "$WORK/theme-bad.hdr" && ! grep -qi "evil" "$WORK/theme-bad.hdr" || fail "theme redirected off-site"
+pass "theme preference persisted"
+
+TICK_BEFORE="$(curl -sf "$BASE/api/sim" | python3 -c 'import json,sys;print(json.load(sys.stdin)["Tick"])')"
+curl -sf -X POST "$BASE/sim/pause" >/dev/null || fail "sim form pause failed"
+check "sim form paused" "$BASE/api/sim" "d['Running']==False"
+curl -sf -X POST "$BASE/sim/step" >/dev/null || fail "sim form step failed"
+check "sim form stepped" "$BASE/api/sim" "d['Tick']==$((TICK_BEFORE+1))"
+curl -sf -X POST "$BASE/sim/resume" >/dev/null || fail "sim form resume failed"
+check "sim form resumed" "$BASE/api/sim" "d['Running']==True"
+pass "sim form controls persist state"
 
 echo "== e2e: agent surfaces =="
 curl -sf "$BASE/api/digest?limit=5&max_tokens=200" | grep -q "\[p_" || fail "digest missing post ids"

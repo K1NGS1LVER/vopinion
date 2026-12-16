@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"vopinion/internal/domain"
 )
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -26,13 +28,24 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	viewer := s.viewerAccount(r, "")
+	liked, reposted := s.viewerFlags(viewer)
 	posts := make([]postDTO, 0, len(found))
 	for _, p := range found {
-		posts = append(posts, toPostDTO(p))
+		dto := toPostDTO(p)
+		dto.Liked = liked[p.ID]
+		dto.Reposted = reposted[p.ID]
+		posts = append(posts, dto)
+	}
+	following := map[string]bool{}
+	if viewer != nil {
+		following, _ = s.st.FollowingSet(viewer.ID)
 	}
 	accounts := make([]accountDTO, 0, len(people))
 	for _, a := range people {
-		accounts = append(accounts, toAccountDTO(a))
+		dto := toAccountDTO(a)
+		dto.Following = following[a.ID]
+		accounts = append(accounts, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":  q,
@@ -42,14 +55,20 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
-	viewer := r.URL.Query().Get("viewer")
-	if viewer == "" {
-		viewer = "dan"
-	}
-	acct, err := s.st.AccountByHandle(viewer)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "unknown viewer "+viewer)
-		return
+	var acct *domain.Account
+	if viewerHandle := r.URL.Query().Get("viewer"); viewerHandle != "" {
+		found, err := s.st.AccountByHandle(viewerHandle)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "unknown viewer "+viewerHandle)
+			return
+		}
+		acct = &found
+	} else {
+		acct = s.viewerAccount(r, "dan")
+		if acct == nil {
+			writeErr(w, http.StatusNotFound, "unknown viewer dan")
+			return
+		}
 	}
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -63,10 +82,7 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]postDTO, 0, len(mentions))
-	for _, p := range mentions {
-		out = append(out, toPostDTO(p))
-	}
+	out := s.postDTOs(mentions, acct)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"viewer": acct.Handle,
 		"count":  len(out),

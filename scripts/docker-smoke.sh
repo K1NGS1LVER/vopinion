@@ -62,9 +62,15 @@ check "search posts"      "$BASE/api/search?q=backup"      "len(d['posts'])>=1"
 check "notifications"     "$BASE/api/notifications?viewer=dan" "d['viewer']=='dan' and isinstance(d['posts'], list)"
 
 curl -sf "$BASE/" >"$WORK/index.html" || fail "web root failed"
-grep -q "vopinion" "$WORK/index.html" || fail "web shell missing"
-grep -q "What's happening" "$WORK/index.html" || fail "right rail missing"
-pass "web pages render"
+grep -q '<div id="root">' "$WORK/index.html" || fail "react root missing"
+grep -q 'data-theme="dim"' "$WORK/index.html" || fail "default theme missing"
+JS_ASSET="$(grep -o '/static/app/assets/[^"]*\.js' "$WORK/index.html" | head -1)"
+[ -n "$JS_ASSET" ] || fail "js asset reference missing"
+curl -sf "$BASE$JS_ASSET" >/dev/null || fail "js asset failed"
+curl -sf "$BASE/static/app/favicon.svg" | grep -q "<svg" || fail "favicon missing"
+check "rail api" "$BASE/api/ui/rail?viewer=dan" "len(d['trending'])>0 and all(s['kind']=='agent' for s in d['suggestions'])"
+check "sim usage" "$BASE/api/sim/usage" "isinstance(d['rows'], list)"
+pass "SPA shell and assets served"
 
 echo "== docker smoke: persistence =="
 CREATED="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \

@@ -59,3 +59,13 @@ func (s *Store) Stats() (Stats, error) {
 	}
 	return st, nil
 }
+
+func (s *Store) AmplificationStats() (total, max int, err error) {
+	err = s.db.QueryRow(`
+		SELECT COALESCE(SUM(c), 0), COALESCE(MAX(c), 0) FROM (
+		  SELECT COUNT(*) AS c FROM posts
+		  WHERE kind IN ('repost', 'quote') AND quoted_id IS NOT NULL
+		  GROUP BY quoted_id
+		)`).Scan(&total, &max)
+	return total, max, err
+}
