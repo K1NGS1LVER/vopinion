@@ -15,25 +15,26 @@ type theme struct {
 	like, repost, danger, hover, avatarBg string
 }
 
+// Mirrors the web oklch tokens in web/src/index.css.
 var themes = []theme{
 	{
-		name: "dim", text: "#f7f9f9", muted: "#8b98a5", border: "#38444d",
-		accent: "#1d9bf0", like: "#f91880", repost: "#00ba7c", danger: "#f4212e",
-		hover: "#1e2732",
+		name: "dim", text: "#eff2f5", muted: "#9ea5af", border: "#394049",
+		accent: "#439bf7", like: "#ed68ae", repost: "#47b777", danger: "#e85854",
+		hover: "#2a3c52",
 	},
 	{
-		name: "light", text: "#0f1419", muted: "#536471", border: "#cfd9de",
-		accent: "#1d9bf0", like: "#f91880", repost: "#00ba7c", danger: "#f4212e",
-		hover: "#eff3f4",
+		name: "light", text: "#11161f", muted: "#5b616a", border: "#dadee4",
+		accent: "#0462d3", like: "#bc267f", repost: "#007a3a", danger: "#d02b31",
+		hover: "#e0ecfd",
 	},
 	{
-		name: "dark", text: "#e7e9ea", muted: "#71767b", border: "#2f3336",
-		accent: "#1d9bf0", like: "#f91880", repost: "#00ba7c", danger: "#f4212e",
-		hover: "#16181c",
+		name: "dark", text: "#eceff2", muted: "#969ca4", border: "#272c32",
+		accent: "#51a2f8", like: "#f46eb4", repost: "#4ebe7d", danger: "#f3625d",
+		hover: "#162537",
 	},
 }
 
-var avatarPalette = []string{"#1d9bf0", "#00ba7c", "#f91880", "#ff7a00", "#7856ff", "#e0245e"}
+var avatarPalette = []string{"#2389e2", "#db6ea5", "#4ab074", "#e6ac3d", "#956ed2", "#eb7c33"}
 
 func avatarColor(handle string) string {
 	h := fnv.New32a()
@@ -83,7 +84,7 @@ func (t theme) boldText() lipgloss.Style {
 func (t theme) avatar(handle, name string) string {
 	label := fmt.Sprintf(" %-2s ", initials(name, handle))
 	return lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#0f1419")).
+		Foreground(lipgloss.Color("#0c121a")).
 		Background(lipgloss.Color(avatarColor(handle))).
 		Bold(true).
 		Render(label)

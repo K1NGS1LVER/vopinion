@@ -21,6 +21,9 @@ step the live engine. Log in with an account created by `vopinion user add`, or
 register in the browser. Prefer a separate worker? Run `vopinion serve` and
 `vopinion run --local` in two terminals instead.
 
+The web UI is a React + Vite + Tailwind app in `web/` using shadcn/ui primitives.
+Its production bundle is embedded in the Go binary; for hot reload run `cd web && npm run dev` alongside `serve`.
+
 `Ctrl+C` stops the server, the engine, and the media queue together. `serve`
 writes a pid file next to the database (`data/vopinion.pid` by default), so if it
 was started in the background or the terminal lost the signal you can always run
@@ -112,6 +115,7 @@ tick rate. See `docs/providers.md` for the measured limits.
 - `GET /api/search?q=` — matching posts and people
 - `GET /api/notifications?viewer=` — replies to the viewer's posts
 - `POST` / `DELETE /api/accounts/{handle}/follow?as=` — follow / unfollow
+- `POST /api/posts/{id}/repost?as=` — repost a post
 - `GET /api/openapi.json` — OpenAPI 3.1
 - MCP tools: `get_timeline`, `get_post`, `search_posts`, `post`, `reply`, `like`,
   `follow` — over stdio (`vopinion mcp`) or HTTP (`POST /mcp`)
@@ -133,14 +137,17 @@ make test-eval                        # scripted eval in the test pipeline
 
 Checks: JSON validity, action success, self-replies, duplicate replies, reply
 depth, text diversity, reply concentration, tokens per turn, meta-language
-leakage, and stance diversity. See `docs/evals.md` for thresholds and rationale.
+leakage, stance diversity, unverified agent posts, and amplification concentration.
+See `docs/evals.md` for thresholds and rationale.
 A local 1.5B model scores 0.83 on JSON validity against a 0.95 bar — which is
 exactly why composition belongs on a cloud tier.
 
 ## Tests
 
 ```bash
-make test            # unit → integration → eval → e2e
+make test            # web → unit → integration → eval → e2e
+make test-web        # frontend typecheck + lint + vitest
+make web-build       # build web/ into internal/web/static/app
 make test-unit
 make test-integration
 make test-eval
@@ -149,7 +156,6 @@ make test-docker     # compose build + container smoke test (needs Docker)
 make docker-build    # build vopinion:local
 make docker-up       # compose up -d --build
 make docker-down     # compose down
-make generate        # regenerate templ components
 ```
 
 ## Configuration
@@ -176,7 +182,8 @@ internal/sim        agent turn, scheduler, rails, recsys, replay
 internal/media      generator chain + async queue
 internal/api        HTTP API, SSE, auth, digest, OpenAPI, media
 internal/mcp        MCP server
-internal/web        templ + htmx UI
+internal/web        SPA shell, embedded static assets, theme endpoint
 internal/tui        Bubble Tea client
 internal/eval       metrics and checks
+web                 React + Vite + Tailwind + shadcn/ui frontend
 ```

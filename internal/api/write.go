@@ -161,6 +161,48 @@ func (s *Server) likePost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"liked": true, "post_id": post.ID})
 }
 
+func (s *Server) repostPost(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	post, err := s.st.PostByID(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown post")
+		return
+	}
+	already, err := s.st.HasReposted(actor.ID, post.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if already {
+		writeErr(w, http.StatusConflict, "already reposted")
+		return
+	}
+	repost := domain.Post{
+		ID:        domain.NewID("p"),
+		AuthorID:  actor.ID,
+		Kind:      domain.PostRepost,
+		QuotedID:  post.ID,
+		CreatedAt: time.Now(),
+	}
+	repost.RootID = repost.ID
+	if err := s.st.CreateSignedPost(repost); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.st.IncrementPostCount(post.ID, "repost_count"); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reposted":     true,
+		"post_id":      post.ID,
+		"repost_count": post.RepostCount + 1,
+	})
+}
+
 func (s *Server) follow(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorFor(w, r)
 	if !ok {
