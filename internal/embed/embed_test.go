@@ -58,3 +58,17 @@ func TestHashEmbeddingEmptyText(t *testing.T) {
 		t.Fatal("zero vectors have no cosine similarity")
 	}
 }
+
+func TestNewOllamaBaseURLFromEnv(t *testing.T) {
+	t.Setenv("OLLAMA_BASE_URL", "")
+	if o := NewOllama("", ""); o.BaseURL != "http://localhost:11434" {
+		t.Fatalf("default ollama base = %q", o.BaseURL)
+	}
+	t.Setenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+	if o := NewOllama("", "m"); o.BaseURL != "http://host.docker.internal:11434" || o.Model != "m" {
+		t.Fatalf("env ollama = %+v", o)
+	}
+	if o := NewOllama("http://explicit:1", ""); o.BaseURL != "http://explicit:1" {
+		t.Fatalf("explicit base overridden: %q", o.BaseURL)
+	}
+}

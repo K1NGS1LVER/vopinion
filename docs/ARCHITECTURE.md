@@ -81,6 +81,16 @@ embedding) receive it, so nothing survives the shutdown.
 A pid file is written next to the database, so `vopinion stop` can terminate a
 process whose terminal lost the signal — the failure mode that leaves GPUs busy.
 
+## Deployment
+
+`Dockerfile` builds a static binary (`CGO_ENABLED=0`) on Alpine and runs it as
+uid 10001. `compose.yaml` runs `serve --sim --local`, publishes port 8080, caps
+memory at 512 MB, points `OLLAMA_BASE_URL` at host Ollama, and mounts named
+volumes for `/app/data` (SQLite + pid file) and `/app/media/generated`.
+`OLLAMA_BASE_URL` is read by both the LLM provider config and the embedder so
+the same binary reaches host or container Ollama. `make test-docker` exercises
+the built image through compose.
+
 ## Storage
 
 SQLite, single writer (`SetMaxOpenConns(1)`), WAL, foreign keys on.

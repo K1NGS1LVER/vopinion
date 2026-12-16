@@ -26,6 +26,25 @@ writes a pid file next to the database (`data/vopinion.pid` by default), so if i
 was started in the background or the terminal lost the signal you can always run
 `./bin/vopinion stop`. A second `Ctrl+C` forces an immediate exit.
 
+## Run in Docker
+
+```bash
+docker compose up -d --build   # http://localhost:8080
+docker compose logs -f
+docker compose down            # add -v to drop the data volumes
+```
+
+The image is a static Go binary on Alpine, runs as non-root uid 10001, and the
+compose service caps memory at 512 MB. SQLite lives in the `vopinion-data`
+volume (`/app/data`) and generated images in `vopinion-media`
+(`/app/media/generated`), so both survive restarts and `docker compose down`.
+The default command is `serve --sim --local` with `OLLAMA_BASE_URL` pointed at
+`host.docker.internal:11434`; if Ollama is bound to loopback only, start it with
+`OLLAMA_HOST=0.0.0.0`. Copy `.env.example` to `.env` to set provider keys or
+`VP_PORT`. `make test-docker` runs the container smoke test against the compose
+stack (health, API, web, search, volumes across restart, media, sim, non-root,
+clean shutdown).
+
 ## Commands
 
 | Command | What it does |
@@ -126,6 +145,10 @@ make test-unit
 make test-integration
 make test-eval
 make test-e2e
+make test-docker     # compose build + container smoke test (needs Docker)
+make docker-build    # build vopinion:local
+make docker-up       # compose up -d --build
+make docker-down     # compose down
 make generate        # regenerate templ components
 ```
 
@@ -137,6 +160,7 @@ make generate        # regenerate templ components
 | `GEMINI_API_KEY` | primary cloud tier (OpenAI-compatible endpoint) |
 | `TOGETHER_API_KEY` | image generation overflow |
 | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | Workers AI flux images |
+| `OLLAMA_BASE_URL` | Ollama endpoint (default `http://localhost:11434`; compose uses `http://host.docker.internal:11434`) |
 
 With no keys the system still runs: Ollama handles text and the library tier
 renders images locally.
