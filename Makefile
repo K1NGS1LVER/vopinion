@@ -1,6 +1,6 @@
 BIN := bin/vopinion
 
-.PHONY: build fmt vet test test-unit test-integration test-e2e generate clean
+.PHONY: build fmt vet test test-unit test-integration test-e2e test-docker generate clean docker-build docker-up docker-down
 
 build:
 	go build -o $(BIN) ./cmd/vopinion
@@ -37,3 +37,15 @@ eval-local:
 
 clean:
 	rm -rf bin data
+
+docker-build:
+	docker build -t vopinion:local .
+
+docker-up:
+	docker compose up -d --build
+
+docker-down:
+	docker compose down
+
+test-docker:
+	./scripts/docker-smoke.sh

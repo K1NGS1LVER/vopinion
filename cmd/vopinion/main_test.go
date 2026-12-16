@@ -332,3 +332,26 @@ func TestStopCommand(t *testing.T) {
 		t.Fatal("expected error for an invalid pid file")
 	}
 }
+
+func TestOllamaBaseURLFromEnv(t *testing.T) {
+	t.Setenv("OLLAMA_BASE_URL", "")
+	if got := ollamaBaseURL(); got != "http://localhost:11434" {
+		t.Fatalf("default ollama URL = %q", got)
+	}
+	if spec, err := providerByName("ollama"); err != nil || spec.baseURL != "http://localhost:11434/v1" {
+		t.Fatalf("default provider ollama = %+v, %v", spec, err)
+	}
+
+	t.Setenv("OLLAMA_BASE_URL", " http://host.docker.internal:11434/ ")
+	if got := ollamaBaseURL(); got != "http://host.docker.internal:11434" {
+		t.Fatalf("env ollama URL = %q", got)
+	}
+	cfgs := buildProviders(true)
+	last := cfgs[len(cfgs)-1]
+	if last.Name != "ollama" || last.BaseURL != "http://host.docker.internal:11434/v1" {
+		t.Fatalf("provider config = %+v", last)
+	}
+	if spec, err := providerByName("ollama"); err != nil || spec.baseURL != "http://host.docker.internal:11434/v1" {
+		t.Fatalf("env provider ollama = %+v, %v", spec, err)
+	}
+}

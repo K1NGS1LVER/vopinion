@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -18,6 +19,9 @@ type Ollama struct {
 }
 
 func NewOllama(baseURL, model string) *Ollama {
+	if baseURL == "" {
+		baseURL = os.Getenv("OLLAMA_BASE_URL")
+	}
 	if baseURL == "" {
 		baseURL = "http://localhost:11434"
 	}

@@ -471,6 +471,13 @@ func runCmd() *cobra.Command {
 	return cmd
 }
 
+func ollamaBaseURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("OLLAMA_BASE_URL")), "/"); u != "" {
+		return u
+	}
+	return "http://localhost:11434"
+}
+
 func buildProviders(localOnly bool) []llm.ProviderConfig {
 	var cfgs []llm.ProviderConfig
 	if !localOnly {
@@ -499,7 +506,7 @@ func buildProviders(localOnly bool) []llm.ProviderConfig {
 	}
 	cfgs = append(cfgs, llm.ProviderConfig{
 		Name:         "ollama",
-		BaseURL:      "http://localhost:11434/v1",
+		BaseURL:      ollamaBaseURL() + "/v1",
 		Tier:         llm.TierLocal,
 		DefaultModel: "qwen2.5:1.5b",
 	})
@@ -825,7 +832,7 @@ func providerByName(name string) (providerSpec, error) {
 	case "ollama":
 		return providerSpec{
 			name:    "ollama",
-			baseURL: "http://localhost:11434/v1",
+			baseURL: ollamaBaseURL() + "/v1",
 			model:   "qwen2.5:1.5b",
 		}, nil
 	default:
