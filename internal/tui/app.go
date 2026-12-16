@@ -2,19 +2,41 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strings"
-	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
+
+type tab int
 
 const (
-	tabHome = iota
-	tabThread
+	tabHome tab = iota
+	tabExplore
+	tabNotifications
+	tabProfile
 	tabSim
-	tabCount
+	tabThread
 )
+
+var navTabs = []tab{tabHome, tabExplore, tabNotifications, tabProfile, tabSim}
+
+func tabLabel(t tab) string {
+	switch t {
+	case tabHome:
+		return "Home"
+	case tabExplore:
+		return "Explore"
+	case tabNotifications:
+		return "Notifications"
+	case tabProfile:
+		return "Profile"
+	case tabSim:
+		return "Sim"
+	case tabThread:
+		return "Post"
+	}
+	return ""
+}
 
 type feedMsg []Post
 type threadMsg struct {
@@ -29,22 +51,53 @@ type streamReady struct {
 	cancel context.CancelFunc
 }
 type streamEvent Post
+type accountsMsg []Account
+type trendingMsg []Post
+type searchMsg struct {
+	query  string
+	posts  []Post
+	people []Account
+}
+type notifsMsg []Post
+type profileMsg Profile
+type followedMsg struct{ handle string }
 
 type Model struct {
 	Client *Client
 
-	Tab        int
-	Posts      []Post
+	Tab  tab
+	Back tab
+
+	Posts    []Post
+	Strategy string
+	Cursor   int
+	Status   string
+
 	Thread     []Post
 	ThreadRoot string
-	Cursor     int
-	Status     string
-	Sim        SimState
+
+	Query        string
+	ExplorePosts []Post
+	ExploreDone  bool
+	People       []Account
+
+	Notifs []Post
+
+	Profile      Profile
+	ProfilePosts []Post
+
+	Sim      SimState
+	Accounts []Account
+	Trending []Post
+	Theme    int
 
 	Writing   bool
 	WriteKind string
 	WriteTo   string
 	WriteText string
+
+	Searching  bool
+	SearchText string
 
 	Width  int
 	Height int
@@ -55,20 +108,22 @@ type Model struct {
 
 func New(c *Client) Model {
 	return Model{
-		Client: c,
-		Width:  80,
-		Height: 24,
-		Status: "j/k move · enter thread · p post · r reply · l like · f follow · tab switch · q quit",
+		Client:   c,
+		Strategy: "mixed",
+		Width:    80,
+		Height:   24,
+		Back:     tabHome,
 	}
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.loadFeed(), m.loadSim(), m.subscribe())
+	return tea.Batch(m.loadFeed(), m.loadSim(), m.loadAccounts(), m.loadTrending(), m.subscribe())
 }
 
 func (m Model) loadFeed() tea.Cmd {
+	strategy := m.Strategy
 	return func() tea.Msg {
-		posts, err := m.Client.Feed("mixed", 30)
+		posts, err := m.Client.Feed(strategy, 30)
 		if err != nil {
 			return errMsg{err}
 		}
@@ -83,6 +138,56 @@ func (m Model) loadSim() tea.Cmd {
 			return errMsg{err}
 		}
 		return simMsg(state)
+	}
+}
+
+func (m Model) loadAccounts() tea.Cmd {
+	return func() tea.Msg {
+		accounts, err := m.Client.Accounts()
+		if err != nil {
+			return errMsg{err}
+		}
+		return accountsMsg(accounts)
+	}
+}
+
+func (m Model) loadTrending() tea.Cmd {
+	return func() tea.Msg {
+		posts, err := m.Client.Feed("hot", 3)
+		if err != nil {
+			return errMsg{err}
+		}
+		return trendingMsg(posts)
+	}
+}
+
+func (m Model) loadNotifs() tea.Cmd {
+	return func() tea.Msg {
+		posts, err := m.Client.Notifications()
+		if err != nil {
+			return errMsg{err}
+		}
+		return notifsMsg(posts)
+	}
+}
+
+func (m Model) loadSearch(q string) tea.Cmd {
+	return func() tea.Msg {
+		posts, people, err := m.Client.Search(q)
+		if err != nil {
+			return errMsg{err}
+		}
+		return searchMsg{query: q, posts: posts, people: people}
+	}
+}
+
+func (m Model) loadProfile(handle string) tea.Cmd {
+	return func() tea.Msg {
+		profile, err := m.Client.Profile(handle)
+		if err != nil {
+			return errMsg{err}
+		}
+		return profileMsg(profile)
 	}
 }
 
@@ -114,87 +219,75 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.Width = msg.Width
 		m.Height = msg.Height
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.Writing {
 			return m.updateWriting(msg)
 		}
-		switch msg.String() {
-		case "ctrl+c", "q":
-			if m.cancel != nil {
-				m.cancel()
-			}
-			return m, tea.Quit
-		case "tab":
-			m.Tab = (m.Tab + 1) % tabCount
-			m.Cursor = 0
-			if m.Tab == tabSim {
-				return m, m.loadSim()
-			}
-		case "j", "down":
-			if m.Cursor < m.listLen()-1 {
-				m.Cursor++
-			}
-		case "k", "up":
-			if m.Cursor > 0 {
-				m.Cursor--
-			}
-		case "g":
-			m.Cursor = 0
-		case "G":
-			m.Cursor = max(0, m.listLen()-1)
-		case "enter":
-			if m.Tab == tabHome {
-				return m.openThread()
-			}
-		case "esc":
-			if m.Tab == tabThread {
-				m.Tab = tabHome
-				m.Cursor = 0
-			}
-		case "p":
-			m.Writing = true
-			m.WriteKind = "post"
-			m.WriteTo = ""
-			m.WriteText = ""
-		case "r":
-			if p, ok := m.selected(); ok {
-				m.Writing = true
-				m.WriteKind = "reply"
-				m.WriteTo = p.ID
-				m.WriteText = ""
-			}
-		case "l":
-			return m.like()
-		case "f":
-			return m.follow()
-		case "R":
-			return m, tea.Batch(m.loadFeed(), m.loadSim())
+		if m.Searching {
+			return m.updateSearch(msg)
 		}
+		return m.updateKey(msg)
 
 	case feedMsg:
 		m.Posts = []Post(msg)
-		if m.Cursor >= len(m.Posts) {
-			m.Cursor = max(0, len(m.Posts)-1)
-		}
+		m.clampCursor()
 
 	case threadMsg:
+		if m.Tab != tabThread {
+			m.Back = m.Tab
+			m.Tab = tabThread
+		}
 		m.Thread = msg.posts
 		m.ThreadRoot = msg.root
-		m.Tab = tabThread
 		m.Cursor = 0
 
 	case simMsg:
 		m.Sim = SimState(msg)
 
+	case accountsMsg:
+		m.Accounts = []Account(msg)
+
+	case trendingMsg:
+		m.Trending = []Post(msg)
+
+	case searchMsg:
+		m.Query = msg.query
+		m.ExplorePosts = msg.posts
+		m.People = msg.people
+		m.ExploreDone = true
+		if m.Tab == tabExplore {
+			m.clampCursor()
+		}
+
+	case notifsMsg:
+		m.Notifs = []Post(msg)
+		if m.Tab == tabNotifications {
+			m.clampCursor()
+		}
+
+	case profileMsg:
+		m.Profile = Profile(msg)
+		m.ProfilePosts = m.Profile.Posts
+		if m.Tab == tabProfile {
+			m.clampCursor()
+		}
+
+	case followedMsg:
+		m.Status = "following @" + msg.handle
+		return m, tea.Batch(m.loadAccounts(), m.loadTrending(), m.refreshTab())
+
 	case postMsg:
 		m.Writing = false
 		m.Status = "posted as @" + m.Client.Actor
-		return m, m.loadFeed()
+		return m, tea.Batch(m.loadFeed(), m.loadTrending(), m.refreshTab())
 
 	case streamEvent:
 		p := Post(msg)
 		if !m.hasPost(p.ID) {
 			m.Posts = append([]Post{p}, m.Posts...)
+			if m.Tab == tabHome {
+				m.clampCursor()
+			}
 		}
 		if m.stream != nil {
 			return m, waitEvent(m.stream)
@@ -211,7 +304,163 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) updateWriting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "q":
+		if m.cancel != nil {
+			m.cancel()
+		}
+		return m, tea.Quit
+
+	case "tab":
+		cur := 0
+		for i, t := range navTabs {
+			if t == m.Tab {
+				cur = i
+			}
+		}
+		next := navTabs[(cur+1)%len(navTabs)]
+		return m.goTab(next)
+
+	case "shift+tab":
+		cur := 0
+		for i, t := range navTabs {
+			if t == m.Tab {
+				cur = i
+			}
+		}
+		next := navTabs[(cur+len(navTabs)-1)%len(navTabs)]
+		return m.goTab(next)
+
+	case "1":
+		return m.goTab(tabHome)
+	case "2":
+		return m.goTab(tabExplore)
+	case "3":
+		return m.goTab(tabNotifications)
+	case "4":
+		return m.goTab(tabProfile)
+	case "5":
+		return m.goTab(tabSim)
+
+	case "t":
+		m.Theme = (m.Theme + 1) % len(themes)
+		m.Status = "theme: " + themes[m.Theme].name
+
+	case "R":
+		return m, tea.Batch(m.loadFeed(), m.loadSim(), m.loadAccounts(), m.loadTrending(), m.refreshTab())
+
+	case "j", "down":
+		if m.Cursor < m.listLen()-1 {
+			m.Cursor++
+		}
+
+	case "k", "up":
+		if m.Cursor > 0 {
+			m.Cursor--
+		}
+
+	case "g":
+		m.Cursor = 0
+
+	case "G":
+		m.Cursor = max(0, m.listLen()-1)
+
+	case "enter":
+		if m.Tab == tabThread {
+			break
+		}
+		return m.openThread()
+
+	case "esc":
+		if m.Tab == tabThread {
+			m.Tab = m.Back
+			m.Cursor = 0
+		}
+
+	case "p":
+		m.Writing = true
+		m.WriteKind = "post"
+		m.WriteTo = ""
+		m.WriteText = ""
+
+	case "r":
+		if p, ok := m.selected(); ok {
+			m.Writing = true
+			m.WriteKind = "reply"
+			m.WriteTo = p.ID
+			m.WriteText = ""
+		}
+
+	case "l":
+		return m.like()
+
+	case "f":
+		if m.Tab == tabProfile {
+			return m.follow(m.Profile.Account.Handle)
+		}
+		if p, ok := m.selected(); ok {
+			return m.follow(p.Author.Handle)
+		}
+
+	case "u":
+		if p, ok := m.selected(); ok {
+			return m.openProfile(p.Author.Handle)
+		}
+
+	case "s":
+		if m.Tab == tabHome {
+			m.Strategy = nextStrategy(m.Strategy)
+			m.Status = "feed: " + strategyLabel(m.Strategy)
+			return m, m.loadFeed()
+		}
+
+	case "/":
+		if m.Tab == tabExplore {
+			m.Searching = true
+			m.SearchText = m.Query
+		}
+
+	case " ":
+		return m.toggleSim()
+
+	case ".":
+		return m, runSimAction(m.Client, "step")
+	}
+	return m, nil
+}
+
+func (m Model) goTab(t tab) (tea.Model, tea.Cmd) {
+	changed := m.Tab != t
+	m.Tab = t
+	m.Cursor = 0
+	switch t {
+	case tabExplore:
+		if changed && !m.ExploreDone {
+			return m, m.loadSearch(m.Query)
+		}
+	case tabNotifications:
+		if changed {
+			return m, m.loadNotifs()
+		}
+	case tabProfile:
+		if changed {
+			return m, m.loadProfile(m.Client.Actor)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) openProfile(handle string) (tea.Model, tea.Cmd) {
+	m.Tab = tabProfile
+	m.Back = tabHome
+	m.Cursor = 0
+	m.Profile = Profile{}
+	m.ProfilePosts = nil
+	return m, m.loadProfile(handle)
+}
+
+func (m Model) updateWriting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.Writing = false
@@ -232,10 +481,36 @@ func (m Model) updateWriting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+u":
 		m.WriteText = ""
 	default:
-		if msg.Type == tea.KeyRunes {
-			m.WriteText += string(msg.Runes)
-		} else if msg.Type == tea.KeySpace {
-			m.WriteText += " "
+		if msg.Text == "" || msg.Mod != 0 {
+			return m, nil
+		}
+		runes := []rune(m.WriteText + msg.Text)
+		if len(runes) > maxPostLen {
+			runes = runes[:maxPostLen]
+		}
+		m.WriteText = string(runes)
+	}
+	return m, nil
+}
+
+func (m Model) updateSearch(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.Searching = false
+	case "enter":
+		m.Searching = false
+		q := strings.TrimSpace(m.SearchText)
+		return m, m.loadSearch(q)
+	case "backspace":
+		runes := []rune(m.SearchText)
+		if len(runes) > 0 {
+			m.SearchText = string(runes[:len(runes)-1])
+		}
+	case "ctrl+u":
+		m.SearchText = ""
+	default:
+		if msg.Text != "" && msg.Mod == 0 {
+			m.SearchText += msg.Text
 		}
 	}
 	return m, nil
@@ -282,24 +557,85 @@ func (m Model) like() (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) follow() (tea.Model, tea.Cmd) {
-	p, ok := m.selected()
-	if !ok {
-		return m, nil
-	}
+func (m Model) follow(handle string) (tea.Model, tea.Cmd) {
 	return m, func() tea.Msg {
-		if err := m.Client.Follow(p.Author.Handle); err != nil {
+		if err := m.Client.Follow(handle); err != nil {
 			return errMsg{err}
 		}
-		return postMsg(p)
+		return followedMsg{handle: handle}
+	}
+}
+
+func (m Model) toggleSim() (tea.Model, tea.Cmd) {
+	action := "resume"
+	if m.Sim.Running {
+		action = "pause"
+	}
+	return m, runSimAction(m.Client, action)
+}
+
+func runSimAction(c *Client, action string) tea.Cmd {
+	return func() tea.Msg {
+		if err := c.SimControl(action); err != nil {
+			return errMsg{err}
+		}
+		state, err := c.Sim()
+		if err != nil {
+			return errMsg{err}
+		}
+		return simMsg(state)
+	}
+}
+
+func (m Model) refreshTab() tea.Cmd {
+	switch m.Tab {
+	case tabHome:
+		return m.loadFeed()
+	case tabThread:
+		if m.ThreadRoot == "" {
+			return nil
+		}
+		root := m.ThreadRoot
+		return func() tea.Msg {
+			posts, err := m.Client.Thread(root)
+			if err != nil {
+				return errMsg{err}
+			}
+			return threadMsg{root: root, posts: posts}
+		}
+	case tabExplore:
+		return m.loadSearch(m.Query)
+	case tabNotifications:
+		return m.loadNotifs()
+	case tabProfile:
+		if m.Profile.Account.Handle != "" {
+			return m.loadProfile(m.Profile.Account.Handle)
+		}
+	}
+	return nil
+}
+
+func (m *Model) clampCursor() {
+	list := m.list()
+	if m.Cursor >= len(list) {
+		m.Cursor = max(0, len(list)-1)
 	}
 }
 
 func (m Model) list() []Post {
-	if m.Tab == tabThread {
+	switch m.Tab {
+	case tabHome:
+		return m.Posts
+	case tabThread:
 		return m.Thread
+	case tabExplore:
+		return m.ExplorePosts
+	case tabNotifications:
+		return m.Notifs
+	case tabProfile:
+		return m.ProfilePosts
 	}
-	return m.Posts
+	return nil
 }
 
 func (m Model) listLen() int { return len(m.list()) }
@@ -321,104 +657,24 @@ func (m Model) hasPost(id string) bool {
 	return false
 }
 
-func (m Model) View() string {
-	width := max(30, m.Width)
-	var b strings.Builder
-
-	b.WriteString(fmt.Sprintf(" vopinion @%s", m.Client.Actor))
-	for i, name := range []string{"Home", "Thread", "Sim"} {
-		if i == m.Tab {
-			b.WriteString("  [" + name + "]")
-		} else {
-			b.WriteString("   " + name + " ")
-		}
+func nextStrategy(cur string) string {
+	switch cur {
+	case "mixed":
+		return "hot"
+	case "hot":
+		return "chronological"
 	}
-	b.WriteString("\n")
-	b.WriteString(strings.Repeat("─", width) + "\n")
-
-	switch m.Tab {
-	case tabHome:
-		m.renderPosts(&b, m.Posts, width)
-	case tabThread:
-		m.renderPosts(&b, m.Thread, width)
-	case tabSim:
-		m.renderSim(&b)
-	}
-
-	b.WriteString(strings.Repeat("─", width) + "\n")
-
-	if m.Writing {
-		label := "post> "
-		if m.WriteKind == "reply" {
-			label = "reply> "
-		}
-		b.WriteString(label + m.WriteText + "▌\n")
-	}
-	b.WriteString(m.Status + "\n")
-	return b.String()
+	return "mixed"
 }
 
-func (m Model) renderPosts(b *strings.Builder, posts []Post, width int) {
-	if len(posts) == 0 {
-		b.WriteString("  nothing here yet — tabs: Home, Thread, Sim\n")
-		return
+func strategyLabel(s string) string {
+	switch s {
+	case "mixed":
+		return "For you"
+	case "hot":
+		return "Trending"
+	case "chronological":
+		return "Latest"
 	}
-	for i, p := range posts {
-		marker := "  "
-		if i == m.Cursor {
-			marker = "> "
-		}
-		kind := p.Kind
-		if kind == "" {
-			kind = "post"
-		}
-		fmt.Fprintf(b, "%s@%-14s %-5s %-4s ♥%-3d ↺%-3d 💬%-3d %s\n",
-			marker, p.Author.Handle, p.Author.Kind, age(p.CreatedAt),
-			p.LikeCount, p.RepostCount, p.ReplyCount, kind)
-		fmt.Fprintf(b, "    %s\n", clip(p.Text, width-6))
-		if p.MediaID != "" {
-			b.WriteString("    🖼 image\n")
-		}
-	}
-}
-
-func (m Model) renderSim(b *strings.Builder) {
-	state := "paused"
-	if m.Sim.Running {
-		state = "running"
-	}
-	fmt.Fprintf(b, "  tick   %d\n", m.Sim.Tick)
-	fmt.Fprintf(b, "  state  %s\n", state)
-	fmt.Fprintf(b, "  speed  %.2f\n", m.Sim.Speed)
-	fmt.Fprintf(b, "  seed   %d\n", m.Sim.RNGSeed)
-	b.WriteString("  hint   run `vopinion run` in another terminal to advance the sim\n")
-}
-
-func age(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
-	}
-}
-
-func clip(s string, width int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if width < 8 {
-		width = 8
-	}
-	runes := []rune(s)
-	if len(runes) <= width {
-		return s
-	}
-	return string(runes[:width-1]) + "…"
+	return s
 }

@@ -32,6 +32,25 @@ type Post struct {
 	} `json:"author"`
 }
 
+type Account struct {
+	ID          string `json:"id"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name"`
+	Kind        string `json:"kind"`
+	Bio         string `json:"bio"`
+	Following   bool   `json:"following"`
+}
+
+type Profile struct {
+	Account Account `json:"account"`
+	Stats   struct {
+		Posts     int `json:"posts"`
+		Followers int `json:"followers"`
+		Following int `json:"following"`
+	} `json:"stats"`
+	Posts []Post `json:"posts"`
+}
+
 type SimState struct {
 	Running bool
 	Speed   float64
@@ -82,6 +101,50 @@ func (c *Client) Thread(id string) ([]Post, error) {
 		return nil, err
 	}
 	return out.Posts, nil
+}
+
+func (c *Client) Accounts() ([]Account, error) {
+	var out struct {
+		Accounts []Account `json:"accounts"`
+	}
+	u := c.Base + "/api/accounts?viewer=" + url.QueryEscape(c.Actor)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, err
+	}
+	return out.Accounts, nil
+}
+
+func (c *Client) Search(q string) ([]Post, []Account, error) {
+	var out struct {
+		Posts  []Post    `json:"posts"`
+		People []Account `json:"people"`
+	}
+	u := c.Base + "/api/search?limit=30&q=" + url.QueryEscape(q)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, nil, err
+	}
+	return out.Posts, out.People, nil
+}
+
+func (c *Client) Notifications() ([]Post, error) {
+	var out struct {
+		Posts []Post `json:"posts"`
+	}
+	u := c.Base + "/api/notifications?viewer=" + url.QueryEscape(c.Actor)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, err
+	}
+	return out.Posts, nil
+}
+
+func (c *Client) Profile(handle string) (Profile, error) {
+	var out Profile
+	err := c.getJSON(c.Base+"/api/accounts/"+url.PathEscape(handle), &out)
+	return out, err
+}
+
+func (c *Client) SimControl(action string) error {
+	return c.postJSON(c.Base+"/api/sim/"+action, nil, nil)
 }
 
 func (c *Client) Sim() (SimState, error) {

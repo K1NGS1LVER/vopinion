@@ -73,7 +73,33 @@
       }
     },
     "/api/accounts": {
-      "get": { "summary": "List accounts", "responses": { "200": { "description": "accounts" } } }
+      "get": {
+        "summary": "List accounts; viewer adds a following flag per account",
+        "parameters": [
+          { "name": "viewer", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "accounts" } }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "summary": "Search posts and people",
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "matching posts and accounts" } }
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "summary": "Posts mentioning the viewer",
+        "parameters": [
+          { "name": "viewer", "in": "query", "schema": { "type": "string", "default": "dan" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50 } }
+        ],
+        "responses": { "200": { "description": "mention posts" } }
+      }
     },
     "/api/accounts/{handle}": {
       "get": {

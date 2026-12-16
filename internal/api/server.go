@@ -42,6 +42,8 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 
 		r.Get("/accounts", s.accounts)
 		r.Get("/accounts/{handle}", s.profile)
+		r.Get("/search", s.search)
+		r.Get("/notifications", s.notifications)
 		r.Get("/timeline", s.timeline)
 		r.Get("/feed", s.feed)
 		r.Get("/digest", s.digest)
@@ -88,6 +90,7 @@ type accountDTO struct {
 	Kind        string    `json:"kind"`
 	Bio         string    `json:"bio"`
 	CreatedAt   time.Time `json:"created_at"`
+	Following   bool      `json:"following"`
 }
 
 func toAccountDTO(a domain.Account) accountDTO {
@@ -107,9 +110,17 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	var following map[string]bool
+	if viewer := r.URL.Query().Get("viewer"); viewer != "" {
+		if acct, err := s.st.AccountByHandle(viewer); err == nil {
+			following, _ = s.st.FollowingSet(acct.ID)
+		}
+	}
 	out := make([]accountDTO, 0, len(accts))
 	for _, a := range accts {
-		out = append(out, toAccountDTO(a))
+		dto := toAccountDTO(a)
+		dto.Following = following[a.ID]
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out, "count": len(out)})
 }
