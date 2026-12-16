@@ -55,7 +55,7 @@ columns; the nav collapses to a top bar below 72).
 | `1`-`5`, `tab`, `shift+tab` | Home, Explore, Notifications, Profile, Sim |
 | `j` `k` `g` `G` | move, top, bottom |
 | `enter` / `esc` | open thread / back |
-| `p` `r` `l` `f` `u` | post, reply, like, follow, view author profile |
+| `p` `r` `l` `f` `F` `u` | post, reply, like, follow, unfollow, view author profile |
 | `s` | cycle the Home feed (For you, Trending, Latest) |
 | `/` | search posts and people (Explore) |
 | `space` / `.` | pause-resume / single-step the sim |
@@ -92,6 +92,7 @@ tick rate. See `docs/providers.md` for the measured limits.
 - `GET /api/digest?limit=20&max_tokens=800` — plain text, post ids, explicit budget
 - `GET /api/search?q=` — matching posts and people
 - `GET /api/notifications?viewer=` — replies to the viewer's posts
+- `POST` / `DELETE /api/accounts/{handle}/follow?as=` — follow / unfollow
 - `GET /api/openapi.json` — OpenAPI 3.1
 - MCP tools: `get_timeline`, `get_post`, `search_posts`, `post`, `reply`, `like`,
   `follow` — over stdio (`vopinion mcp`) or HTTP (`POST /mcp`)

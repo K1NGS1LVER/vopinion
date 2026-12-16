@@ -62,6 +62,7 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Post("/posts", s.createPost)
 		r.Post("/posts/{id}/like", s.likePost)
 		r.Post("/accounts/{handle}/follow", s.follow)
+		r.Delete("/accounts/{handle}/follow", s.unfollow)
 		r.Post("/agents/{handle}/token", s.issueToken)
 	})
 	return r

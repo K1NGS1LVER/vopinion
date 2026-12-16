@@ -171,6 +171,11 @@ func (c *Client) Follow(handle string) error {
 	return c.postJSON(c.Base+"/api/accounts/"+url.PathEscape(handle)+"/follow?as="+url.QueryEscape(c.Actor), nil, nil)
 }
 
+func (c *Client) Unfollow(handle string) error {
+	u := c.Base + "/api/accounts/" + url.PathEscape(handle) + "/follow?as=" + url.QueryEscape(c.Actor)
+	return c.sendJSON(http.MethodDelete, u, nil, nil)
+}
+
 func (c *Client) Subscribe(ctx context.Context) (<-chan Post, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+"/api/events", nil)
 	if err != nil {
@@ -235,6 +240,10 @@ func (c *Client) getJSON(u string, v any) error {
 }
 
 func (c *Client) postJSON(u string, in, out any) error {
+	return c.sendJSON(http.MethodPost, u, in, out)
+}
+
+func (c *Client) sendJSON(method, u string, in, out any) error {
 	var reader io.Reader
 	if in != nil {
 		payload, err := json.Marshal(in)
@@ -243,7 +252,7 @@ func (c *Client) postJSON(u string, in, out any) error {
 		}
 		reader = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequest(http.MethodPost, u, reader)
+	req, err := http.NewRequest(method, u, reader)
 	if err != nil {
 		return err
 	}

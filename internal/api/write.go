@@ -190,3 +190,33 @@ func (s *Server) follow(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"following": true, "handle": target.Handle})
 }
+
+func (s *Server) unfollow(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	target, err := s.st.AccountByHandle(chi.URLParam(r, "handle"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "unknown account")
+		return
+	}
+	if target.ID == actor.ID {
+		writeErr(w, http.StatusBadRequest, "cannot unfollow yourself")
+		return
+	}
+	following, err := s.st.IsFollowing(actor.ID, target.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !following {
+		writeErr(w, http.StatusConflict, "not following")
+		return
+	}
+	if err := s.st.Unfollow(actor.ID, target.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"following": false, "handle": target.Handle})
+}

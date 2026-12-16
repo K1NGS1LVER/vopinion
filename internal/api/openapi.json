@@ -113,6 +113,11 @@
         "summary": "Follow an account",
         "parameters": [{ "name": "handle", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": { "200": { "description": "following" } }
+      },
+      "delete": {
+        "summary": "Unfollow an account",
+        "parameters": [{ "name": "handle", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "not following" } }
       }
     },
     "/api/events": {

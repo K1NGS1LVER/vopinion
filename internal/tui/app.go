@@ -60,7 +60,10 @@ type searchMsg struct {
 }
 type notifsMsg []Post
 type profileMsg Profile
-type followedMsg struct{ handle string }
+type followedMsg struct {
+	handle    string
+	following bool
+}
 
 type Model struct {
 	Client *Client
@@ -273,7 +276,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case followedMsg:
-		m.Status = "following @" + msg.handle
+		if msg.following {
+			m.Status = "following @" + msg.handle
+		} else {
+			m.Status = "unfollowed @" + msg.handle
+		}
 		return m, tea.Batch(m.loadAccounts(), m.loadTrending(), m.refreshTab())
 
 	case postMsg:
@@ -396,11 +403,13 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.like()
 
 	case "f":
-		if m.Tab == tabProfile {
-			return m.follow(m.Profile.Account.Handle)
+		if handle, ok := m.followTarget(); ok {
+			return m.follow(handle)
 		}
-		if p, ok := m.selected(); ok {
-			return m.follow(p.Author.Handle)
+
+	case "F":
+		if handle, ok := m.followTarget(); ok {
+			return m.unfollow(handle)
 		}
 
 	case "u":
@@ -421,7 +430,7 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.SearchText = m.Query
 		}
 
-	case " ":
+	case "space":
 		return m.toggleSim()
 
 	case ".":
@@ -557,12 +566,32 @@ func (m Model) like() (tea.Model, tea.Cmd) {
 	}
 }
 
+func (m Model) followTarget() (string, bool) {
+	if m.Tab == tabProfile && m.Profile.Account.Handle != "" {
+		return m.Profile.Account.Handle, true
+	}
+	p, ok := m.selected()
+	if !ok {
+		return "", false
+	}
+	return p.Author.Handle, true
+}
+
 func (m Model) follow(handle string) (tea.Model, tea.Cmd) {
 	return m, func() tea.Msg {
 		if err := m.Client.Follow(handle); err != nil {
 			return errMsg{err}
 		}
-		return followedMsg{handle: handle}
+		return followedMsg{handle: handle, following: true}
+	}
+}
+
+func (m Model) unfollow(handle string) (tea.Model, tea.Cmd) {
+	return m, func() tea.Msg {
+		if err := m.Client.Unfollow(handle); err != nil {
+			return errMsg{err}
+		}
+		return followedMsg{handle: handle, following: false}
 	}
 }
 

@@ -104,6 +104,66 @@ func TestNotificationsEndpoint(t *testing.T) {
 	}
 }
 
+func TestUnfollowEndpoint(t *testing.T) {
+	srv := newTestServer(t)
+
+	following := func(handle string) bool {
+		t.Helper()
+		status, body := fetch(t, srv.URL+"/api/accounts?viewer=dan")
+		if status != http.StatusOK {
+			t.Fatalf("accounts status = %d: %s", status, body)
+		}
+		var got struct {
+			Accounts []struct {
+				Handle    string `json:"handle"`
+				Following bool   `json:"following"`
+			} `json:"accounts"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for _, a := range got.Accounts {
+			if a.Handle == handle {
+				return a.Following
+			}
+		}
+		t.Fatalf("account %q missing", handle)
+		return false
+	}
+
+	if !following("mayachen") {
+		t.Fatal("seed should have dan following mayachen")
+	}
+
+	status, body := send(t, http.MethodDelete, srv.URL+"/api/accounts/mayachen/follow?as=dan", "")
+	if status != http.StatusOK {
+		t.Fatalf("unfollow status = %d: %s", status, body)
+	}
+	if following("mayachen") {
+		t.Fatal("mayachen should no longer be followed")
+	}
+
+	status, _ = send(t, http.MethodDelete, srv.URL+"/api/accounts/mayachen/follow?as=dan", "")
+	if status != http.StatusConflict {
+		t.Fatalf("second unfollow status = %d, want 409", status)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/accounts/mayachen/follow?as=dan", "")
+	if status != http.StatusOK {
+		t.Fatalf("re-follow status = %d: %s", status, body)
+	}
+	if !following("mayachen") {
+		t.Fatal("mayachen should be followed again")
+	}
+
+	if status, _ := send(t, http.MethodDelete, srv.URL+"/api/accounts/dan/follow?as=dan", ""); status != http.StatusBadRequest {
+		t.Fatalf("self unfollow status = %d", status)
+	}
+	if status, _ := send(t, http.MethodDelete, srv.URL+"/api/accounts/nobody/follow?as=dan", ""); status != http.StatusNotFound {
+		t.Fatalf("unknown unfollow target status = %d", status)
+	}
+}
+
 func TestAccountsFollowingFlag(t *testing.T) {
 	srv := newTestServer(t)
 

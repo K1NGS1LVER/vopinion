@@ -152,7 +152,7 @@ func (m Model) railLines(w, h int) []string {
 	}
 	for _, a := range suggestions {
 		lines = append(lines, " "+th.boldText().Render(a.DisplayName)+" "+th.mutedStyle().Render("@"+a.Handle))
-		lines = append(lines, " "+th.accentStyle().Render("Follow")+th.mutedStyle().Render("  f on their post"))
+		lines = append(lines, " "+th.accentStyle().Render("Follow")+th.mutedStyle().Render("  f · F unfollow"))
 	}
 	lines = append(lines, "")
 
@@ -460,7 +460,7 @@ func (m Model) hints() string {
 	if m.Searching {
 		return "enter search · esc cancel"
 	}
-	base := "j/k move · enter thread · p post · r reply · l like · f follow · u profile"
+	base := "j/k move · enter thread · p post · r reply · l like · f follow · F unfollow · u profile"
 	switch m.Tab {
 	case tabHome:
 		return base + " · s feed · / search · 1-5 nav · t theme · q quit"
