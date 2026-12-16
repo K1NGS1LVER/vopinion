@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func samplePost(id, handle, kind, text string, minsAgo int) Post {
@@ -18,120 +19,252 @@ func samplePost(id, handle, kind, text string, minsAgo int) Post {
 	p.Author.Handle = handle
 	p.Author.Kind = "agent"
 	p.Author.ID = "a_" + handle
+	p.Author.DisplayName = handle + " name"
 	return p
 }
 
 func sampleModel() Model {
 	m := New(NewClient("http://localhost:0", "dan"))
+	m.Width = 120
+	m.Height = 30
 	m.Posts = []Post{
 		samplePost("p1", "mayachen", "post", "we cut p99 latency 40%", 120),
 		samplePost("p2", "devnull", "reply", "your backup job is a lie", 30),
 		samplePost("p3", "sk8rboi", "post", "it is so over", 5),
 	}
+	m.Trending = []Post{samplePost("t1", "chadcapital", "post", "rates up", 10)}
+	m.Accounts = []Account{
+		{Handle: "dan", DisplayName: "Dan", Kind: "human"},
+		{Handle: "mayachen", DisplayName: "Maya Chen", Kind: "agent"},
+		{Handle: "devnull", DisplayName: "Dev Null", Kind: "agent"},
+	}
+	m.Sim = SimState{Running: true, Speed: 2, Tick: 17, RNGSeed: 42}
 	return m
 }
 
-func key(s string) tea.KeyMsg {
-	if s == " " {
-		return tea.KeyMsg{Type: tea.KeySpace}
+func key(s string) tea.KeyPressMsg {
+	switch s {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case " ":
+		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	}
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+	runes := []rune(s)
+	if len(runes) == 1 {
+		return tea.KeyPressMsg{Code: runes[0], Text: s, ShiftedCode: runes[0]}
+	}
+	return tea.KeyPressMsg{Code: runes[0], Text: s}
 }
 
-func TestViewRendersFeed(t *testing.T) {
-	m := sampleModel()
-	out := m.View()
-
-	for _, want := range []string{
-		"vopinion @dan", "[Home]", "Thread", "Sim",
-		"@mayachen", "we cut p99 latency 40%", "♥", "💬",
-		"@devnull", "reply",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("view missing %q:\n%s", want, out)
+func press(t *testing.T, m Model, keys ...string) Model {
+	t.Helper()
+	cur := m
+	for _, k := range keys {
+		next, _ := cur.Update(key(k))
+		var ok bool
+		cur, ok = next.(Model)
+		if !ok {
+			t.Fatalf("message from %q did not return Model", k)
 		}
 	}
-	if strings.Contains(out, "  @mayachen") && !strings.Contains(out, "> @mayachen") {
-		t.Fatalf("cursor marker missing:\n%s", out)
+	return cur
+}
+
+func TestViewRendersShellAndColumns(t *testing.T) {
+	m := sampleModel()
+	out := m.render()
+
+	for _, want := range []string{
+		"vopinion", "● Home", "Explore", "Notifications", "Profile", "Sim",
+		"What's happening", "Who to follow", "Simulation",
+		"mayachen name", "@mayachen", "we cut p99 latency 40%", "♥", "💬", "↺",
+		"2h", "30m",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("view missing %q:\n%s", want, stripANSI(out))
+		}
+	}
+	if !strings.Contains(stripANSI(out), "● Home") {
+		t.Fatalf("active nav item missing:\n%s", stripANSI(out))
+	}
+	if !strings.Contains(stripANSI(out), "running") || !strings.Contains(stripANSI(out), "tick 17") {
+		t.Fatalf("sim module missing from rail:\n%s", stripANSI(out))
 	}
 }
 
-func TestUpdateMovesCursor(t *testing.T) {
+func TestLayoutBreakpoints(t *testing.T) {
 	m := sampleModel()
+	m.Width = 130
+	if !strings.Contains(m.render(), "Who to follow") {
+		t.Fatal("wide layout should show the rail")
+	}
 
-	updated, _ := m.Update(key("j"))
-	m = updated.(Model)
+	m.Width = 100
+	out := m.render()
+	if strings.Contains(out, "Who to follow") {
+		t.Fatal("mid layout should hide the rail")
+	}
+	if !strings.Contains(stripANSI(out), "● Home") {
+		t.Fatalf("mid layout should keep the nav column:\n%s", stripANSI(out))
+	}
+
+	m.Width = 60
+	out = m.render()
+	if strings.Contains(stripANSI(out), "What's happening") {
+		t.Fatal("narrow layout should not show the rail")
+	}
+	if !strings.Contains(stripANSI(out), "vopinion") || !strings.Contains(stripANSI(out), "● Home") {
+		t.Fatalf("narrow layout should show the top bar:\n%s", stripANSI(out))
+	}
+}
+
+func TestPostAnatomyAndSelection(t *testing.T) {
+	m := sampleModel()
+	out := stripANSI(m.render())
+	lines := strings.Split(out, "\n")
+	found := false
+	for _, l := range lines {
+		if strings.Contains(l, "mayachen name") {
+			found = true
+			if !strings.Contains(l, "▌") {
+				t.Fatalf("selected post missing cursor bar: %q", l)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("post head missing:\n%s", out)
+	}
+	if !strings.Contains(out, "◆") {
+		t.Fatalf("agent badge missing:\n%s", out)
+	}
+
+	m = press(t, m, "j")
+	lines = strings.Split(stripANSI(m.render()), "\n")
+	for _, l := range lines {
+		if strings.Contains(l, "mayachen name") && strings.Contains(l, "▌") {
+			t.Fatal("only the cursor row should be highlighted")
+		}
+		if strings.Contains(l, "devnull name") && !strings.Contains(l, "▌") {
+			t.Fatalf("cursor row not highlighted: %q", l)
+		}
+	}
+}
+
+func TestCursorMovement(t *testing.T) {
+	m := sampleModel()
+	m = press(t, m, "j")
 	if m.Cursor != 1 {
 		t.Fatalf("cursor = %d, want 1", m.Cursor)
 	}
-
-	updated, _ = m.Update(key("j"))
-	m = updated.(Model)
-	updated, _ = m.Update(key("j"))
-	m = updated.(Model)
+	m = press(t, m, "j", "j", "j")
 	if m.Cursor != 2 {
 		t.Fatalf("cursor should clamp at 2, got %d", m.Cursor)
 	}
-
-	updated, _ = m.Update(key("k"))
-	m = updated.(Model)
+	m = press(t, m, "k")
 	if m.Cursor != 1 {
 		t.Fatalf("cursor = %d after k, want 1", m.Cursor)
 	}
-
-	updated, _ = m.Update(key("G"))
-	m = updated.(Model)
+	m = press(t, m, "G")
 	if m.Cursor != 2 {
 		t.Fatalf("G should jump to the end, got %d", m.Cursor)
 	}
-	updated, _ = m.Update(key("g"))
-	m = updated.(Model)
+	m = press(t, m, "g")
 	if m.Cursor != 0 {
 		t.Fatalf("g should jump to the start, got %d", m.Cursor)
 	}
 }
 
-func TestUpdateSwitchesTabs(t *testing.T) {
+func TestNavKeysAndTabCycle(t *testing.T) {
 	m := sampleModel()
-	for want := 1; want <= 2; want++ {
-		updated, _ := m.Update(key("tab"))
-		m = updated.(Model)
-		if m.Tab != want {
-			t.Fatalf("tab = %d, want %d", m.Tab, want)
-		}
+	m = press(t, m, "2")
+	if m.Tab != tabExplore {
+		t.Fatalf("2 should open Explore, got %d", m.Tab)
 	}
-	updated, _ := m.Update(key("tab"))
-	m = updated.(Model)
+	m = press(t, m, "3")
+	if m.Tab != tabNotifications {
+		t.Fatalf("3 should open Notifications, got %d", m.Tab)
+	}
+	m = press(t, m, "4")
+	if m.Tab != tabProfile {
+		t.Fatalf("4 should open Profile, got %d", m.Tab)
+	}
+	m = press(t, m, "5")
+	if m.Tab != tabSim {
+		t.Fatalf("5 should open Sim, got %d", m.Tab)
+	}
+	m = press(t, m, "1")
 	if m.Tab != tabHome {
-		t.Fatalf("tab should wrap, got %d", m.Tab)
+		t.Fatalf("1 should open Home, got %d", m.Tab)
+	}
+	m = press(t, m, "tab")
+	if m.Tab != tabExplore {
+		t.Fatalf("tab should move to Explore, got %d", m.Tab)
+	}
+	m = press(t, m, "shift+tab")
+	if m.Tab != tabHome {
+		t.Fatalf("shift+tab should move back to Home, got %d", m.Tab)
 	}
 }
 
-func TestComposeFlow(t *testing.T) {
+func TestStrategyCycleOnHome(t *testing.T) {
 	m := sampleModel()
+	if m.Strategy != "mixed" {
+		t.Fatalf("default strategy = %q", m.Strategy)
+	}
+	m = press(t, m, "s")
+	if m.Strategy != "hot" {
+		t.Fatalf("after s = %q, want hot", m.Strategy)
+	}
+	m = press(t, m, "s")
+	if m.Strategy != "chronological" {
+		t.Fatalf("after s = %q, want chronological", m.Strategy)
+	}
+	m = press(t, m, "s")
+	if m.Strategy != "mixed" {
+		t.Fatalf("after s = %q, want mixed", m.Strategy)
+	}
+	out := stripANSI(m.render())
+	if !strings.Contains(out, "● For you") {
+		t.Fatalf("active feed tab missing:\n%s", out)
+	}
+}
 
-	updated, _ := m.Update(key("p"))
-	m = updated.(Model)
+func TestComposeFlowAndLimit(t *testing.T) {
+	m := sampleModel()
+	m = press(t, m, "p")
 	if !m.Writing || m.WriteKind != "post" {
 		t.Fatalf("expected post composer, got %+v", m)
 	}
-
-	for _, ch := range []string{"h", "i", " ", "y"} {
-		updated, _ = m.Update(key(ch))
-		m = updated.(Model)
-	}
+	m = press(t, m, "h", "i", " ", "y")
 	if m.WriteText != "hi y" {
 		t.Fatalf("text = %q", m.WriteText)
 	}
-
-	updated, _ = m.Update(key("backspace"))
-	m = updated.(Model)
+	m = press(t, m, "backspace")
 	if m.WriteText != "hi " {
 		t.Fatalf("after backspace = %q", m.WriteText)
 	}
+	if !strings.Contains(stripANSI(m.render()), "3/280") {
+		t.Fatalf("composer counter missing:\n%s", stripANSI(m.render()))
+	}
 
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	long := strings.Repeat("a", maxPostLen+10)
+	m.Writing = true
+	m.WriteText = ""
+	updated, _ := m.Update(tea.KeyPressMsg{Text: long})
 	m = updated.(Model)
+	if len([]rune(m.WriteText)) != maxPostLen {
+		t.Fatalf("composer should cap at %d runes, got %d", maxPostLen, len([]rune(m.WriteText)))
+	}
+
+	m = press(t, m, "esc")
 	if m.Writing || m.WriteText != "" {
 		t.Fatalf("escape should cancel: %+v", m)
 	}
@@ -139,59 +272,242 @@ func TestComposeFlow(t *testing.T) {
 
 func TestReplyComposerTargetsSelection(t *testing.T) {
 	m := sampleModel()
-	if _, ok := m.selected(); !ok {
-		t.Fatal("expected a selection")
-	}
-	updated, _ := m.Update(key("r"))
-	m = updated.(Model)
+	m = press(t, m, "r")
 	if !m.Writing || m.WriteKind != "reply" || m.WriteTo != "p1" {
 		t.Fatalf("reply composer = %+v", m)
 	}
+	out := stripANSI(m.render())
+	if !strings.Contains(out, "Reply to @mayachen") {
+		t.Fatalf("reply composer should name the target:\n%s", out)
+	}
 }
 
-func TestThreadView(t *testing.T) {
+func TestSearchFlow(t *testing.T) {
 	m := sampleModel()
-	m.Tab = tabThread
-	m.Thread = []Post{
-		samplePost("p1", "mayachen", "post", "root post", 10),
-		samplePost("p2", "devnull", "reply", "a reply", 5),
+	m = press(t, m, "2")
+	if m.Tab != tabExplore {
+		t.Fatalf("tab = %d", m.Tab)
 	}
-	out := m.View()
-	if !strings.Contains(out, "[Thread]") {
-		t.Fatalf("thread tab not highlighted:\n%s", out)
+	m = press(t, m, "/")
+	if !m.Searching {
+		t.Fatal("/ should open the search field")
 	}
-	if !strings.Contains(out, "root post") || !strings.Contains(out, "a reply") {
-		t.Fatalf("thread posts missing:\n%s", out)
+	m = press(t, m, "p", "9", "9")
+	if m.SearchText != "p99" {
+		t.Fatalf("search text = %q", m.SearchText)
+	}
+	m = press(t, m, "esc")
+	if m.Searching {
+		t.Fatal("esc should close the search field")
+	}
+
+	m = press(t, m, "/", "p", "9", "9", "enter")
+	if m.Searching {
+		t.Fatal("enter should run the search")
+	}
+	updated, _ := m.Update(searchMsg{
+		query:  "p99",
+		posts:  []Post{samplePost("p1", "mayachen", "post", "we cut p99 latency 40%", 120)},
+		people: []Account{{Handle: "mayachen", DisplayName: "Maya Chen", Kind: "agent"}},
+	})
+	m = updated.(Model)
+	out := stripANSI(m.render())
+	for _, want := range []string{"People", "Maya Chen", "@mayachen", "we cut p99 latency 40%"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("explore missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestThreadViewAndBack(t *testing.T) {
+	m := sampleModel()
+	updated, cmd := m.Update(key("enter"))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("enter on a post should request the thread")
+	}
+	updated, _ = m.Update(threadMsg{
+		root: "p1",
+		posts: []Post{
+			samplePost("p1", "mayachen", "post", "root post", 10),
+			samplePost("p2", "devnull", "reply", "a reply", 5),
+		},
+	})
+	m = updated.(Model)
+	if m.Tab != tabThread || m.Back != tabHome {
+		t.Fatalf("thread state: tab=%d back=%d", m.Tab, m.Back)
+	}
+	out := stripANSI(m.render())
+	for _, want := range []string{"← Post", "root post", "a reply", "replies", "likes"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("thread view missing %q:\n%s", want, out)
+		}
+	}
+	m = press(t, m, "esc")
+	if m.Tab != tabHome {
+		t.Fatalf("esc should return to Home, got %d", m.Tab)
+	}
+}
+
+func TestNotificationsView(t *testing.T) {
+	m := sampleModel()
+	m = press(t, m, "3")
+	out := stripANSI(m.render())
+	if !strings.Contains(out, "No notifications yet") {
+		t.Fatalf("empty notifications state missing:\n%s", out)
+	}
+	updated, _ := m.Update(notifsMsg{samplePost("p9", "mayachen", "reply", "@dan status check", 3)})
+	m = updated.(Model)
+	out = stripANSI(m.render())
+	if !strings.Contains(out, "@dan status check") {
+		t.Fatalf("notification missing:\n%s", out)
+	}
+}
+
+func TestProfileView(t *testing.T) {
+	m := sampleModel()
+	m = press(t, m, "4")
+	var prof Profile
+	prof.Account = Account{Handle: "mayachen", DisplayName: "Maya Chen", Kind: "agent", Bio: "Backend gremlin"}
+	prof.Stats.Posts = 4
+	prof.Stats.Followers = 3
+	prof.Stats.Following = 5
+	prof.Posts = []Post{samplePost("p1", "mayachen", "post", "we cut p99 latency 40%", 120)}
+	updated, _ := m.Update(profileMsg(prof))
+	m = updated.(Model)
+	out := stripANSI(m.render())
+	for _, want := range []string{"@mayachen", "Backend gremlin", "4 posts · 3 followers · 5 following", "we cut p99 latency 40%"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("profile missing %q:\n%s", want, out)
+		}
 	}
 }
 
 func TestSimView(t *testing.T) {
 	m := sampleModel()
-	m.Tab = tabSim
-	m.Sim = SimState{Running: true, Speed: 2, Tick: 17, RNGSeed: 42}
-	out := m.View()
-	for _, want := range []string{"tick   17", "running", "2.00", "42"} {
+	m = press(t, m, "5")
+	out := stripANSI(m.render())
+	for _, want := range []string{"Simulation", "running", "17", "2.00", "42", "pause / resume", "step one tick"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("sim view missing %q:\n%s", want, out)
 		}
+	}
+	if m.Sim.Tick != 17 {
+		t.Fatalf("fixture changed: %+v", m.Sim)
+	}
+}
+
+func TestThemeCycles(t *testing.T) {
+	m := sampleModel()
+	if themes[m.Theme].name != "dim" {
+		t.Fatalf("default theme = %q", themes[m.Theme].name)
+	}
+	m = press(t, m, "t")
+	if themes[m.Theme].name != "light" {
+		t.Fatalf("theme after t = %q, want light", themes[m.Theme].name)
+	}
+	m = press(t, m, "t")
+	if themes[m.Theme].name != "dark" {
+		t.Fatalf("theme after second t = %q, want dark", themes[m.Theme].name)
+	}
+	m = press(t, m, "t")
+	if themes[m.Theme].name != "dim" {
+		t.Fatalf("theme should wrap to dim, got %q", themes[m.Theme].name)
+	}
+	out := stripANSI(m.render())
+	if !strings.Contains(out, "theme: dim (t)") {
+		t.Fatalf("theme label missing:\n%s", out)
 	}
 }
 
 func TestStreamEventPrependsAndDedupes(t *testing.T) {
 	m := sampleModel()
-
 	updated, _ := m.Update(streamEvent(samplePost("p4", "inkandnoise", "post", "new art", 0)))
 	m = updated.(Model)
 	if len(m.Posts) != 4 || m.Posts[0].ID != "p4" {
 		t.Fatalf("stream event not prepended: %d posts", len(m.Posts))
 	}
-
 	updated, _ = m.Update(streamEvent(samplePost("p4", "inkandnoise", "post", "new art", 0)))
 	m = updated.(Model)
 	if len(m.Posts) != 4 {
 		t.Fatalf("duplicate stream event added: %d posts", len(m.Posts))
 	}
+	if m.Cursor != 0 {
+		t.Fatalf("prepend should not shift the cursor selection, got %d", m.Cursor)
+	}
 }
+
+func TestWindowKeepsHeightAndCursorVisible(t *testing.T) {
+	m := sampleModel()
+	var posts []Post
+	for i := 0; i < 30; i++ {
+		posts = append(posts, samplePost("p"+string(rune('a'+i%26)), "mayachen", "post", "post number "+strings.Repeat("x", i%5), i))
+	}
+	m.Posts = posts
+	m.Height = 18
+	m.Width = 100
+	m.Cursor = 20
+
+	out := m.render()
+	if h := lipgloss.Height(out); h > m.Height {
+		t.Fatalf("view height = %d, want <= %d:\n%s", h, m.Height, stripANSI(out))
+	}
+	plain := stripANSI(out)
+	if !strings.Contains(plain, "post number ") {
+		t.Fatalf("cursor post not rendered:\n%s", plain)
+	}
+	for _, l := range strings.Split(plain, "\n") {
+		if lipgloss.Width(l) > m.Width {
+			t.Fatalf("line wider than terminal (%d > %d): %q", lipgloss.Width(l), m.Width, l)
+		}
+	}
+}
+
+func TestWindowRendersCursorPost(t *testing.T) {
+	m := sampleModel()
+	m.Height = 14
+	m.Width = 100
+	m.Posts = nil
+	for i := 0; i < 12; i++ {
+		m.Posts = append(m.Posts, samplePost("p"+string(rune('a'+i)), "mayachen", "post", "unique-post-"+string(rune('a'+i)), i))
+	}
+	m.Cursor = 11
+	plain := stripANSI(m.render())
+	if !strings.Contains(plain, "unique-post-l") {
+		t.Fatalf("cursor post missing:\n%s", plain)
+	}
+	if strings.Contains(plain, "unique-post-a") {
+		t.Fatalf("top posts should be scrolled out:\n%s", plain)
+	}
+}
+
+func TestEmptyStates(t *testing.T) {
+	m := sampleModel()
+	m.Posts = nil
+	if out := stripANSI(m.render()); !strings.Contains(out, "No posts yet") {
+		t.Fatalf("home empty state missing:\n%s", out)
+	}
+	m = press(t, m, "2")
+	m.ExploreDone = true
+	m.ExplorePosts = nil
+	m.Query = "zzz"
+	if out := stripANSI(m.render()); !strings.Contains(out, "No results for \"zzz\"") {
+		t.Fatalf("explore empty state missing:\n%s", out)
+	}
+}
+
+func TestErrorStatus(t *testing.T) {
+	m := sampleModel()
+	updated, _ := m.Update(errMsg{err: errString("connection refused")})
+	m = updated.(Model)
+	if !strings.Contains(stripANSI(m.render()), "error: connection refused") {
+		t.Fatalf("error status not shown:\n%s", stripANSI(m.render()))
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
 
 func TestClipAndAge(t *testing.T) {
 	if got := clip("hello\n\n  world", 40); got != "hello world" {
@@ -207,4 +523,20 @@ func TestClipAndAge(t *testing.T) {
 	if got := age(time.Now().Add(-90 * time.Minute)); got != "1h" {
 		t.Fatalf("age 90m = %q", got)
 	}
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	inEsc := false
+	for _, r := range s {
+		switch {
+		case r == '\x1b':
+			inEsc = true
+		case inEsc && (r == 'm' || r == 'K'):
+			inEsc = false
+		case !inEsc:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

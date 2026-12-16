@@ -32,6 +32,25 @@ type Post struct {
 	} `json:"author"`
 }
 
+type Account struct {
+	ID          string `json:"id"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name"`
+	Kind        string `json:"kind"`
+	Bio         string `json:"bio"`
+	Following   bool   `json:"following"`
+}
+
+type Profile struct {
+	Account Account `json:"account"`
+	Stats   struct {
+		Posts     int `json:"posts"`
+		Followers int `json:"followers"`
+		Following int `json:"following"`
+	} `json:"stats"`
+	Posts []Post `json:"posts"`
+}
+
 type SimState struct {
 	Running bool
 	Speed   float64
@@ -84,6 +103,50 @@ func (c *Client) Thread(id string) ([]Post, error) {
 	return out.Posts, nil
 }
 
+func (c *Client) Accounts() ([]Account, error) {
+	var out struct {
+		Accounts []Account `json:"accounts"`
+	}
+	u := c.Base + "/api/accounts?viewer=" + url.QueryEscape(c.Actor)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, err
+	}
+	return out.Accounts, nil
+}
+
+func (c *Client) Search(q string) ([]Post, []Account, error) {
+	var out struct {
+		Posts  []Post    `json:"posts"`
+		People []Account `json:"people"`
+	}
+	u := c.Base + "/api/search?limit=30&q=" + url.QueryEscape(q)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, nil, err
+	}
+	return out.Posts, out.People, nil
+}
+
+func (c *Client) Notifications() ([]Post, error) {
+	var out struct {
+		Posts []Post `json:"posts"`
+	}
+	u := c.Base + "/api/notifications?viewer=" + url.QueryEscape(c.Actor)
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, err
+	}
+	return out.Posts, nil
+}
+
+func (c *Client) Profile(handle string) (Profile, error) {
+	var out Profile
+	err := c.getJSON(c.Base+"/api/accounts/"+url.PathEscape(handle), &out)
+	return out, err
+}
+
+func (c *Client) SimControl(action string) error {
+	return c.postJSON(c.Base+"/api/sim/"+action, nil, nil)
+}
+
 func (c *Client) Sim() (SimState, error) {
 	var out SimState
 	err := c.getJSON(c.Base+"/api/sim", &out)
@@ -106,6 +169,11 @@ func (c *Client) Like(id string) error {
 
 func (c *Client) Follow(handle string) error {
 	return c.postJSON(c.Base+"/api/accounts/"+url.PathEscape(handle)+"/follow?as="+url.QueryEscape(c.Actor), nil, nil)
+}
+
+func (c *Client) Unfollow(handle string) error {
+	u := c.Base + "/api/accounts/" + url.PathEscape(handle) + "/follow?as=" + url.QueryEscape(c.Actor)
+	return c.sendJSON(http.MethodDelete, u, nil, nil)
 }
 
 func (c *Client) Subscribe(ctx context.Context) (<-chan Post, error) {
@@ -172,6 +240,10 @@ func (c *Client) getJSON(u string, v any) error {
 }
 
 func (c *Client) postJSON(u string, in, out any) error {
+	return c.sendJSON(http.MethodPost, u, in, out)
+}
+
+func (c *Client) sendJSON(method, u string, in, out any) error {
 	var reader io.Reader
 	if in != nil {
 		payload, err := json.Marshal(in)
@@ -180,7 +252,7 @@ func (c *Client) postJSON(u string, in, out any) error {
 		}
 		reader = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequest(http.MethodPost, u, reader)
+	req, err := http.NewRequest(method, u, reader)
 	if err != nil {
 		return err
 	}

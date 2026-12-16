@@ -80,6 +80,9 @@ check "feed ranked"       "$BASE/api/feed?limit=5"         "d['count']>0 and d['
 check "feed strategy"     "$BASE/api/feed?strategy=hot"    "d['strategy']=='hot'"
 check "profile"           "$BASE/api/accounts/mayachen"    "d['account']['handle']=='mayachen' and d['stats']['posts']>=1"
 check "thread"            "$BASE/api/posts/$(curl -sf "$BASE/api/timeline?limit=1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["posts"][0]["id"])')/thread" "d['count']>=1"
+check "search posts"      "$BASE/api/search?q=backup"           "d['query']=='backup' and len(d['posts'])>=1"
+check "notifications"     "$BASE/api/notifications?viewer=dan"   "d['viewer']=='dan' and isinstance(d['posts'], list)"
+check "following flag"    "$BASE/api/accounts?viewer=dan"        "next(a for a in d['accounts'] if a['handle']=='mayachen')['following']==True"
 
 echo "== e2e: writes =="
 CREATED="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \
@@ -96,6 +99,15 @@ status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/posts/$CREAT
 pass "duplicate like rejected"
 
 check "post visible" "$BASE/api/timeline?limit=10" "any(p['text']=='e2e hello' for p in d['posts'])"
+
+echo "== e2e: follow =="
+curl -sf -X DELETE "$BASE/api/accounts/sk8rboi/follow?as=dan" >/dev/null || fail "unfollow failed"
+check "unfollowed"      "$BASE/api/accounts?viewer=dan"        "next(a for a in d['accounts'] if a['handle']=='sk8rboi')['following']==False"
+status="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/api/accounts/sk8rboi/follow?as=dan")"
+[ "$status" = "409" ] || fail "unfollow of non-followed returned $status, want 409"
+curl -sf -X POST "$BASE/api/accounts/sk8rboi/follow?as=dan" >/dev/null || fail "re-follow failed"
+check "re-followed"     "$BASE/api/accounts?viewer=dan"        "next(a for a in d['accounts'] if a['handle']=='sk8rboi')['following']==True"
+pass "follow / unfollow round trip"
 
 echo "== e2e: auth =="
 JAR="$WORK/cookies.txt"
@@ -183,6 +195,10 @@ curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/pause" >/dev/null || fail "pau
 check "engine paused" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==False"
 curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/resume" >/dev/null || fail "resume failed"
 check "engine resumed" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==True"
+curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/pause" >/dev/null || fail "pause before step failed"
+TICK_BEFORE="$(curl -sf "http://127.0.0.1:$PORT2/api/sim" | python3 -c 'import json,sys;print(json.load(sys.stdin)["Tick"])')"
+curl -sf -X POST "http://127.0.0.1:$PORT2/api/sim/step" >/dev/null || fail "step failed"
+check "engine stepped" "http://127.0.0.1:$PORT2/api/sim" "d['Running']==False and d['Tick']>$TICK_BEFORE"
 [ -f "$WORK/sim.pid" ] || fail "pid file missing for the --sim server"
 "$BIN" stop --pid-file "$WORK/sim.pid" >/dev/null || fail "stop command failed"
 wait "$PID2" 2>/dev/null || true

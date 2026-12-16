@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
 	"vopinion/internal/api"
@@ -284,7 +284,7 @@ func tuiCmd() *cobra.Command {
 		Use:   "tui",
 		Short: "Open the terminal client",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			program := tea.NewProgram(tui.New(tui.NewClient(server, actor)), tea.WithAltScreen())
+			program := tea.NewProgram(tui.New(tui.NewClient(server, actor)))
 			_, err := program.Run()
 			return err
 		},
