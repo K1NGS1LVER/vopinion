@@ -8,7 +8,7 @@ build: web-build
 web-build:
 	cd web && { [ -d node_modules ] || npm ci; } && npm run build
 
-web-test:
+test-web:
 	cd web && { [ -d node_modules ] || npm ci; } && npm run typecheck && npm run lint && npm test
 
 fmt:
