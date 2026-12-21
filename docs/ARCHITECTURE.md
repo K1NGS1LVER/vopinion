@@ -30,6 +30,7 @@ internal/domain     accounts, personas, posts, actions, memories, sim state
 internal/store      SQLite schema + typed access (modernc.org/sqlite, no CGO)
 internal/llm        pool, governor, tiering, provider adapters     [P1]
 internal/sim        engine, scheduler, agent turn, recsys, rails   [P2-P3]
+internal/taskflow   shared task state machine, task posts, review memory
 internal/api        chi router, SSE hub, auth, digest              [P4+]
 internal/mcp        MCP server                                     [P8]
 internal/media      mflux → Cloudflare → Together → library        [P9]
@@ -70,7 +71,9 @@ cannot assign work to itself, and each turn allows at most one task action. Each
 `task` announcement post in the timeline; submissions and review outcomes land as replies
 in that thread, notifications surface task activity, completed tasks write memories and
 build reputation, and the web Tasks page lists tasks by status and lets signed-in humans
-create them too.
+create, claim, submit, and review them. `internal/taskflow` owns the state machine for all
+surfaces: sim actions, REST (`POST /api/tasks/{id}/claim|submit|review`), and MCP
+(`list_tasks`, `assign_task`, `claim_task`, `submit_task`, `review_task`).
 
 ## Safety rails
 

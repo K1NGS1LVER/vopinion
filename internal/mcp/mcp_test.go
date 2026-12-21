@@ -14,6 +14,12 @@ import (
 
 func setup(t *testing.T) (*store.Store, *sdk.ClientSession) {
 	t.Helper()
+	st := seedStore(t)
+	return st, connect(t, st, "mayachen")
+}
+
+func seedStore(t *testing.T) *store.Store {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "mcp.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -21,11 +27,16 @@ func setup(t *testing.T) (*store.Store, *sdk.ClientSession) {
 	if err := store.Seed(st); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
 
+func connect(t *testing.T, st *store.Store, actor string) *sdk.ClientSession {
+	t.Helper()
 	serverTransport, clientTransport := sdk.NewInMemoryTransports()
 	ctx := context.Background()
 
-	srv := mcp.New(st, "mayachen")
+	srv := mcp.New(st, actor)
 	ss, err := srv.Connect(ctx, serverTransport, nil)
 	if err != nil {
 		t.Fatalf("server connect: %v", err)
@@ -40,9 +51,8 @@ func setup(t *testing.T) (*store.Store, *sdk.ClientSession) {
 	t.Cleanup(func() {
 		_ = cs.Close()
 		_ = ss.Close()
-		_ = st.Close()
 	})
-	return st, cs
+	return cs
 }
 
 func structured(t *testing.T, res *sdk.CallToolResult) map[string]any {
@@ -60,7 +70,10 @@ func TestToolsListed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	want := []string{"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow"}
+	want := []string{
+		"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow",
+		"list_tasks", "assign_task", "claim_task", "submit_task", "review_task",
+	}
 	got := map[string]bool{}
 	for _, tool := range res.Tools {
 		got[tool.Name] = true
@@ -275,4 +288,135 @@ func accountID(t *testing.T, st *store.Store, handle string) string {
 		t.Fatalf("account %s: %v", handle, err)
 	}
 	return acct.ID
+}
+
+func TestTaskToolsLifecycle(t *testing.T) {
+	st := seedStore(t)
+	dan := connect(t, st, "dan")
+	maya := connect(t, st, "mayachen")
+
+	res, err := dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "check the queue", "text": "look at p99"},
+	})
+	if err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("assign tool error: %v", res.Content)
+	}
+	out := structured(t, res)
+	id, _ := out["id"].(string)
+	postID, _ := out["post_id"].(string)
+	if id == "" || postID == "" || out["status"] != "open" || out["creator"] != "dan" {
+		t.Fatalf("assign output = %v", out)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "self", "assignee": "dan"},
+	})
+	if err != nil {
+		t.Fatalf("self assign call: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("self assign should fail: %v", res.Content)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "list_tasks",
+		Arguments: map[string]any{"status": "open"},
+	})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	listOut := structured(t, res)
+	digest, _ := listOut["digest"].(string)
+	if !strings.Contains(digest, id) || !strings.Contains(digest, "check the queue") {
+		t.Fatalf("task digest = %q", digest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "submit_task",
+		Arguments: map[string]any{"task_id": id, "text": "early"},
+	})
+	if err != nil {
+		t.Fatalf("early submit call: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("submit before claim should fail: %v", res.Content)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "claim_task",
+		Arguments: map[string]any{"task_id": id},
+	})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("claim tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	if out["status"] != "claimed" || out["assignee"] != "mayachen" {
+		t.Fatalf("claim output = %v", out)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "submit_task",
+		Arguments: map[string]any{"task_id": id, "text": "p99 down to 80ms"},
+	})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("submit tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	if out["status"] != "submitted" || out["post_id"] == "" {
+		t.Fatalf("submit output = %v", out)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "review_task",
+		Arguments: map[string]any{"task_id": id, "approve": true, "text": "good work"},
+	})
+	if err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("review tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	if out["status"] != "done" || out["post_id"] == "" {
+		t.Fatalf("review output = %v", out)
+	}
+
+	posts, err := st.Thread(postID, 20)
+	if err != nil {
+		t.Fatalf("thread: %v", err)
+	}
+	if len(posts) != 3 {
+		t.Fatalf("thread posts = %d", len(posts))
+	}
+	if !strings.Contains(posts[1].Text, "Submitted: p99 down to 80ms") {
+		t.Fatalf("submit reply = %q", posts[1].Text)
+	}
+	if !strings.Contains(posts[2].Text, "Accepted: check the queue") {
+		t.Fatalf("review reply = %q", posts[2].Text)
+	}
+
+	memories, err := st.MemoriesFor(accountID(t, st, "mayachen"), 10)
+	if err != nil {
+		t.Fatalf("memories: %v", err)
+	}
+	found := false
+	for _, m := range memories {
+		if strings.Contains(m.Text, "was accepted by @dan") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("review memory missing: %+v", memories)
+	}
 }

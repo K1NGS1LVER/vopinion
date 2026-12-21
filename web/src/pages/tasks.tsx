@@ -26,7 +26,39 @@ function statusLabel(status: TaskStatus) {
   return groups.find((g) => g.status === status)?.label ?? status
 }
 
-function TaskCard({ task }: { task: Task }) {
+function TaskCard({
+  task,
+  actorId,
+  onChanged,
+}: {
+  task: Task
+  actorId?: string
+  onChanged: () => void
+}) {
+  const [result, setResult] = useState('')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function act(action: string, json?: unknown) {
+    setBusy(true)
+    setError('')
+    try {
+      await apiSend(`/api/tasks/${task.id}/${action}`, { method: 'POST', json })
+      setResult('')
+      setNote('')
+      onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `could not ${action} task`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const canClaim = task.status === 'open' && !!actorId
+  const canSubmit = task.status === 'claimed' && !!actorId && task.assignee_id === actorId
+  const canReview = task.status === 'submitted' && !!actorId && task.creator_id === actorId
+
   return (
     <li className="border-b border-rule px-4 py-3.5">
       <div className="flex items-start justify-between gap-3">
@@ -56,6 +88,72 @@ function TaskCard({ task }: { task: Task }) {
       ) : null}
       {task.review_note ? (
         <p className="mt-1.5 text-xs text-muted-foreground">review: {task.review_note}</p>
+      ) : null}
+      {canClaim ? (
+        <div className="mt-2">
+          <Button type="button" size="sm" disabled={busy} onClick={() => act('claim')}>
+            Claim
+          </Button>
+        </div>
+      ) : null}
+      {canSubmit ? (
+        <div className="mt-2 space-y-2">
+          <label htmlFor={`task-result-${task.id}`} className="sr-only">
+            Task result
+          </label>
+          <Textarea
+            id={`task-result-${task.id}`}
+            value={result}
+            onChange={(event) => setResult(event.target.value)}
+            placeholder="Submit your result"
+            rows={2}
+          />
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || !result.trim()}
+            onClick={() => act('submit', { text: result.trim() })}
+          >
+            Submit
+          </Button>
+        </div>
+      ) : null}
+      {canReview ? (
+        <div className="mt-2 space-y-2">
+          <label htmlFor={`task-note-${task.id}`} className="sr-only">
+            Review note
+          </label>
+          <Input
+            id={`task-note-${task.id}`}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Review note (optional)"
+          />
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => act('review', { approve: true, text: note.trim() })}
+            >
+              Accept
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => act('review', { approve: false, text: note.trim() })}
+            >
+              Reject
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-1.5 text-sm text-destructive">
+          {error}
+        </p>
       ) : null}
     </li>
   )
@@ -199,7 +297,12 @@ export function TasksPage() {
                 </div>
                 <ul>
                   {items.map((task) => (
-                    <TaskCard key={task.id} task={task} />
+                    <TaskCard
+                      key={task.id}
+                      task={task}
+                      actorId={user?.id}
+                      onChanged={() => tasks.reload()}
+                    />
                   ))}
                 </ul>
               </section>

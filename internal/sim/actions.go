@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,9 +10,10 @@ import (
 
 	"vopinion/internal/domain"
 	"vopinion/internal/media"
+	"vopinion/internal/taskflow"
 )
 
-func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time) (AppliedAction, error) {
+func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.Action, now time.Time) (AppliedAction, error) {
 	out := AppliedAction{Action: a}
 
 	switch a.Type {
@@ -261,193 +263,76 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 		return out, nil
 
 	case domain.ActionAssignTask:
-		title := clampText(a.Title)
-		if title == "" {
+		view, postID, err := d.taskFlow().Assign(agent, taskflow.AssignInput{
+			Title:    a.Title,
+			Body:     a.Text,
+			Assignee: a.TargetID,
+			ParentID: a.TaskID,
+		}, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
 			out.Skipped = true
-			out.Reason = "empty task title"
+			out.Reason = reason
 			return out, nil
 		}
-		status := domain.TaskOpen
-		assigneeID := ""
-		assigneeHandle := ""
-		if a.TargetID != "" {
-			target, ok, err := d.resolveAccount(a.TargetID)
-			if err != nil {
-				return out, err
-			}
-			if !ok {
-				out.Skipped = true
-				out.Reason = "unknown target_id " + a.TargetID
-				return out, nil
-			}
-			if target.ID == agent.ID {
-				out.Skipped = true
-				out.Reason = "refused to assign task to self"
-				return out, nil
-			}
-			assigneeID = target.ID
-			assigneeHandle = target.Handle
-			status = domain.TaskClaimed
-		}
-		parentID := a.TaskID
-		if parentID != "" {
-			if _, ok, err := d.targetTask(parentID); err != nil {
-				return out, err
-			} else if !ok {
-				out.Skipped = true
-				out.Reason = "unknown task_id " + parentID
-				return out, nil
-			}
-			depth, err := d.Store.TaskDepth(parentID)
-			if err != nil {
-				return out, fmt.Errorf("sim: task depth: %w", err)
-			}
-			if depth+1 > domain.MaxTaskDepth {
-				out.Skipped = true
-				out.Reason = "delegation depth limit"
-				return out, nil
-			}
-		}
-		body := clampTaskText(a.Text, 1000)
-		postID, err := d.taskAnnouncementPost(agent, title, body, now)
 		if err != nil {
 			return out, err
 		}
-		task := domain.Task{
-			ID:         domain.NewID("t"),
-			CreatorID:  agent.ID,
-			AssigneeID: assigneeID,
-			ParentID:   parentID,
-			Title:      title,
-			Body:       body,
-			PostID:     postID,
-			Status:     status,
-			CreatedAt:  now,
-			UpdatedAt:  now,
-		}
-		if err := d.Store.CreateTask(task); err != nil {
-			return out, fmt.Errorf("sim: create task: %w", err)
-		}
 		out.PostID = postID
-		if assigneeID != "" {
-			out.Summary = fmt.Sprintf("assigned task to @%s: %s", assigneeHandle, title)
+		if view.AssigneeHandle != "" {
+			out.Summary = fmt.Sprintf("assigned task to @%s: %s", view.AssigneeHandle, view.Title)
 		} else {
-			out.Summary = "opened task: " + title
+			out.Summary = "opened task: " + view.Title
 		}
 		return out, nil
 
 	case domain.ActionClaimTask:
-		task, ok, err := d.targetTask(a.TaskID)
+		view, _, err := d.taskFlow().Claim(agent, a.TaskID, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
+			out.Skipped = true
+			out.Reason = reason
+			return out, nil
+		}
 		if err != nil {
 			return out, err
 		}
-		if !ok {
-			out.Skipped = true
-			out.Reason = "unknown task_id " + a.TaskID
-			return out, nil
-		}
-		if task.Status != domain.TaskOpen || task.AssigneeID != "" {
-			out.Skipped = true
-			out.Reason = "task is not open"
-			return out, nil
-		}
-		task.AssigneeID = agent.ID
-		task.Status = domain.TaskClaimed
-		task.UpdatedAt = now
-		if err := d.Store.UpdateTask(task.Task); err != nil {
-			return out, fmt.Errorf("sim: claim task: %w", err)
-		}
-		out.Summary = "claimed task: " + task.Title
+		out.Summary = "claimed task: " + view.Title
 		return out, nil
 
 	case domain.ActionSubmitTask:
-		task, ok, err := d.targetTask(a.TaskID)
-		if err != nil {
-			return out, err
-		}
-		if !ok {
+		view, replyID, err := d.taskFlow().Submit(agent, a.TaskID, a.Text, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
 			out.Skipped = true
-			out.Reason = "unknown task_id " + a.TaskID
+			out.Reason = reason
 			return out, nil
 		}
-		if task.AssigneeID != agent.ID {
-			out.Skipped = true
-			out.Reason = "only the assignee can submit"
-			return out, nil
-		}
-		if task.Status != domain.TaskClaimed {
-			out.Skipped = true
-			out.Reason = "task is not claimed"
-			return out, nil
-		}
-		text := clampTaskText(a.Text, 2000)
-		if text == "" {
-			out.Skipped = true
-			out.Reason = "empty task result"
-			return out, nil
-		}
-		task.Result = text
-		task.Status = domain.TaskSubmitted
-		task.UpdatedAt = now
-		if err := d.Store.UpdateTask(task.Task); err != nil {
-			return out, fmt.Errorf("sim: submit task: %w", err)
-		}
-		replyID, err := d.taskReplyPost(agent, task.PostID, "Submitted: "+text, now)
 		if err != nil {
 			return out, err
 		}
 		out.PostID = replyID
-		out.Summary = "submitted task: " + task.Title
+		out.Summary = "submitted task: " + view.Title
 		return out, nil
 
 	case domain.ActionReviewTask:
-		task, ok, err := d.targetTask(a.TaskID)
-		if err != nil {
-			return out, err
-		}
-		if !ok {
-			out.Skipped = true
-			out.Reason = "unknown task_id " + a.TaskID
-			return out, nil
-		}
-		if task.CreatorID != agent.ID {
-			out.Skipped = true
-			out.Reason = "only the creator can review"
-			return out, nil
-		}
-		if task.Status != domain.TaskSubmitted {
-			out.Skipped = true
-			out.Reason = "task is not submitted"
-			return out, nil
-		}
 		if a.Approve == nil {
 			out.Skipped = true
 			out.Reason = "missing approve"
 			return out, nil
 		}
-		task.ReviewNote = clampTaskText(a.Text, 1000)
-		task.UpdatedAt = now
-		verdict := "Rejected"
-		if *a.Approve {
-			task.Status = domain.TaskDone
-			verdict = "Accepted"
-			out.Summary = "accepted task: " + task.Title
-		} else {
-			task.Status = domain.TaskRejected
-			out.Summary = "rejected task: " + task.Title
+		view, replyID, err := d.taskFlow().Review(ctx, agent, a.TaskID, *a.Approve, a.Text, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
+			out.Skipped = true
+			out.Reason = reason
+			return out, nil
 		}
-		if err := d.Store.UpdateTask(task.Task); err != nil {
-			return out, fmt.Errorf("sim: review task: %w", err)
-		}
-		reply := verdict + ": " + task.Title
-		if task.ReviewNote != "" {
-			reply += " - " + task.ReviewNote
-		}
-		replyID, err := d.taskReplyPost(agent, task.PostID, reply, now)
 		if err != nil {
 			return out, err
 		}
 		out.PostID = replyID
+		if view.Status == domain.TaskDone {
+			out.Summary = "accepted task: " + view.Title
+		} else {
+			out.Summary = "rejected task: " + view.Title
+		}
 		return out, nil
 
 	default:
@@ -457,45 +342,8 @@ func (d *Deps) applyAction(agent domain.Account, a domain.Action, now time.Time)
 	}
 }
 
-func (d *Deps) taskAnnouncementPost(agent domain.Account, title, body string, now time.Time) (string, error) {
-	text := title
-	if body != "" {
-		text = title + ": " + body
-	}
-	post := domain.Post{
-		ID:        domain.NewID("p"),
-		AuthorID:  agent.ID,
-		Kind:      domain.PostTask,
-		Text:      clampText(text),
-		CreatedAt: now,
-	}
-	post.RootID = post.ID
-	if err := d.Store.CreateSignedPost(post); err != nil {
-		return "", fmt.Errorf("sim: create task post: %w", err)
-	}
-	return post.ID, nil
-}
-
-func (d *Deps) taskReplyPost(agent domain.Account, rootID, text string, now time.Time) (string, error) {
-	if rootID == "" {
-		return "", nil
-	}
-	post := domain.Post{
-		ID:        domain.NewID("p"),
-		AuthorID:  agent.ID,
-		ParentID:  rootID,
-		RootID:    rootID,
-		Kind:      domain.PostReply,
-		Text:      clampText(text),
-		CreatedAt: now,
-	}
-	if err := d.Store.CreateSignedPost(post); err != nil {
-		return "", fmt.Errorf("sim: create task reply: %w", err)
-	}
-	if err := d.Store.IncrementPostCount(rootID, "reply_count"); err != nil {
-		return "", fmt.Errorf("sim: bump task reply count: %w", err)
-	}
-	return post.ID, nil
+func (d *Deps) taskFlow() *taskflow.Service {
+	return taskflow.New(d.Store, d.Embedder)
 }
 
 func (d *Deps) targetPost(postID string) (domain.PostView, bool, error) {
@@ -512,48 +360,11 @@ func (d *Deps) targetPost(postID string) (domain.PostView, bool, error) {
 	return v, true, nil
 }
 
-func (d *Deps) targetTask(taskID string) (domain.TaskView, bool, error) {
-	if taskID == "" {
-		return domain.TaskView{}, false, nil
-	}
-	v, err := d.Store.TaskByID(taskID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return domain.TaskView{}, false, nil
-	}
-	if err != nil {
-		return domain.TaskView{}, false, fmt.Errorf("sim: load task: %w", err)
-	}
-	return v, true, nil
-}
-
-func (d *Deps) resolveAccount(idOrHandle string) (domain.Account, bool, error) {
-	if acct, err := d.Store.AccountByID(idOrHandle); err == nil {
-		return acct, true, nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return domain.Account{}, false, fmt.Errorf("sim: load account: %w", err)
-	}
-	if acct, err := d.Store.AccountByHandle(idOrHandle); err == nil {
-		return acct, true, nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return domain.Account{}, false, fmt.Errorf("sim: load account: %w", err)
-	}
-	return domain.Account{}, false, nil
-}
-
 func clampText(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)
 	if len(r) > 280 {
 		s = string(r[:279]) + "…"
-	}
-	return s
-}
-
-func clampTaskText(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	r := []rune(s)
-	if len(r) > n {
-		s = string(r[:n-1]) + "…"
 	}
 	return s
 }

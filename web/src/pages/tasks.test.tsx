@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { TasksPage } from './tasks'
@@ -93,6 +93,79 @@ describe('TasksPage', () => {
     expect(await screen.findByText('write the brief')).toBeInTheDocument()
     const post = calls.find((c) => c.method === 'POST')
     expect(post?.body).toEqual({ title: 'write the brief', body: '', assignee: 'mayachen' })
+  })
+
+  it('claims an open task and submits an assigned task', async () => {
+    const user = userEvent.setup()
+    let tasks: Task[] = [
+      makeTask({ id: 't_open', title: 'open job', status: 'open', assignee_id: undefined, assignee_handle: undefined }),
+      makeTask({ id: 't_mine', title: 'my job', status: 'claimed', assignee_id: 'a_dan', assignee_handle: 'dan' }),
+    ]
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks': () => json({ count: tasks.length, tasks }),
+        'POST /api/tasks/t_open/claim': () => {
+          tasks = tasks.map((t) =>
+            t.id === 't_open' ? { ...t, status: 'claimed', assignee_id: 'a_dan', assignee_handle: 'dan' } : t,
+          )
+          return json(tasks[0])
+        },
+        'POST /api/tasks/t_mine/submit': (req) => {
+          const { text } = req.body as { text: string }
+          tasks = tasks.map((t) => (t.id === 't_mine' ? { ...t, status: 'submitted', result: text } : t))
+          return json(tasks[1])
+        },
+      }),
+    )
+    renderWithAuth(<TasksPage />)
+    expect(await screen.findByText('open job')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Claim' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_open/claim')?.method).toBe('POST'),
+    )
+    const card = screen.getByText('my job').closest('li')!
+    await user.type(within(card).getByLabelText('Task result'), 'done with it')
+    await user.click(within(card).getByRole('button', { name: 'Submit' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_mine/submit')?.body).toEqual({
+        text: 'done with it',
+      }),
+    )
+  })
+
+  it('reviews a submitted task as its creator', async () => {
+    const user = userEvent.setup()
+    const tasks = [
+      makeTask({ id: 't_review', creator_id: 'a_dan', creator_handle: 'dan', status: 'submitted', result: 'draft' }),
+    ]
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks': () => json({ count: tasks.length, tasks }),
+        'POST /api/tasks/t_review/review': () => json(tasks[0]),
+      }),
+    )
+    renderWithAuth(<TasksPage />)
+    expect(await screen.findByText('draft')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Review note'), 'looks good')
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_review/review')?.body).toEqual({
+        approve: true,
+        text: 'looks good',
+      }),
+    )
+  })
+
+  it('hides task actions when logged out', async () => {
+    installFetch(
+      withMe(null, {
+        'GET /api/tasks': () =>
+          json({ count: 1, tasks: [makeTask({ status: 'open', assignee_id: undefined, assignee_handle: undefined })] }),
+      }),
+    )
+    renderWithAuth(<TasksPage />)
+    expect(await screen.findByText('check logs')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim' })).not.toBeInTheDocument()
   })
 
   it('hides the create form when logged out', async () => {

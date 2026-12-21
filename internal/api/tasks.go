@@ -1,16 +1,21 @@
 package api
 
 import (
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"vopinion/internal/domain"
+	"vopinion/internal/taskflow"
 )
+
+func (s *Server) taskFlow() *taskflow.Service {
+	return taskflow.New(s.st, nil)
+}
 
 type taskDTO struct {
 	ID             string    `json:"id"`
@@ -91,96 +96,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	req.Title = strings.Join(strings.Fields(req.Title), " ")
-	if req.Title == "" {
-		writeErr(w, http.StatusBadRequest, "title is required")
-		return
-	}
-	if runes := []rune(req.Title); len(runes) > 280 {
-		req.Title = string(runes[:280])
-	}
-	req.Body = strings.Join(strings.Fields(req.Body), " ")
-	if runes := []rune(req.Body); len(runes) > 1000 {
-		req.Body = string(runes[:1000])
-	}
-
-	status := domain.TaskOpen
-	assigneeID := ""
-	assignee := strings.TrimPrefix(strings.TrimSpace(req.Assignee), "@")
-	if assignee != "" {
-		acct, err := s.st.AccountByHandle(assignee)
-		if errors.Is(err, sql.ErrNoRows) {
-			if acct, err = s.st.AccountByID(assignee); err != nil {
-				writeErr(w, http.StatusBadRequest, "unknown assignee")
-				return
-			}
-		} else if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if acct.ID == actor.ID {
-			writeErr(w, http.StatusBadRequest, "cannot assign a task to yourself")
-			return
-		}
-		assigneeID = acct.ID
-		status = domain.TaskClaimed
-	}
-
-	if req.ParentID != "" {
-		if _, err := s.st.TaskByID(req.ParentID); errors.Is(err, sql.ErrNoRows) {
-			writeErr(w, http.StatusBadRequest, "unknown parent_id")
-			return
-		} else if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		depth, err := s.st.TaskDepth(req.ParentID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if depth+1 > domain.MaxTaskDepth {
-			writeErr(w, http.StatusBadRequest, "delegation depth limit")
-			return
-		}
-	}
-
 	var tick int64
 	if state, err := s.st.SimState(); err == nil {
 		tick = state.Tick
 	}
-	now := time.Now()
-	post := domain.Post{
-		ID:        domain.NewID("p"),
-		AuthorID:  actor.ID,
-		Kind:      domain.PostTask,
-		Text:      taskPostText(req.Title, req.Body),
-		Tick:      tick,
-		CreatedAt: now,
-	}
-	post.RootID = post.ID
-	if err := s.st.CreateSignedPost(post); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	saved, _, err := s.taskFlow().Assign(actor, taskflow.AssignInput{
+		Title:    req.Title,
+		Body:     req.Body,
+		Assignee: req.Assignee,
+		ParentID: req.ParentID,
+		Tick:     tick,
+	}, time.Now())
+	if reason, ok := taskflow.RuleReason(err); ok {
+		writeErr(w, http.StatusBadRequest, reason)
 		return
 	}
-	task := domain.Task{
-		ID:         domain.NewID("t"),
-		CreatorID:  actor.ID,
-		AssigneeID: assigneeID,
-		ParentID:   req.ParentID,
-		Title:      req.Title,
-		Body:       req.Body,
-		PostID:     post.ID,
-		Status:     status,
-		Tick:       tick,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	}
-	if err := s.st.CreateTask(task); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	saved, err := s.st.TaskByID(task.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -188,15 +118,73 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toTaskDTO(saved))
 }
 
-func taskPostText(title, body string) string {
-	text := title
-	if body != "" {
-		text = title + ": " + body
+type submitTaskRequest struct {
+	Text string `json:"text"`
+}
+
+type reviewTaskRequest struct {
+	Approve *bool  `json:"approve"`
+	Text    string `json:"text"`
+}
+
+func (s *Server) claimTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
 	}
-	if r := []rune(text); len(r) > 280 {
-		text = string(r[:279]) + "…"
+	view, _, err := s.taskFlow().Claim(actor, chi.URLParam(r, "id"), time.Now())
+	writeTaskResult(w, view, err)
+}
+
+func (s *Server) submitTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
 	}
-	return text
+	var req submitTaskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	view, _, err := s.taskFlow().Submit(actor, chi.URLParam(r, "id"), req.Text, time.Now())
+	writeTaskResult(w, view, err)
+}
+
+func (s *Server) reviewTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	var req reviewTaskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Approve == nil {
+		writeErr(w, http.StatusBadRequest, "approve is required")
+		return
+	}
+	view, _, err := s.taskFlow().Review(r.Context(), actor, chi.URLParam(r, "id"), *req.Approve, req.Text, time.Now())
+	writeTaskResult(w, view, err)
+}
+
+func writeTaskResult(w http.ResponseWriter, view domain.TaskView, err error) {
+	if reason, ok := taskflow.RuleReason(err); ok {
+		status := http.StatusConflict
+		if strings.HasPrefix(reason, "unknown task_id") {
+			status = http.StatusNotFound
+		}
+		if strings.HasPrefix(reason, "empty ") {
+			status = http.StatusBadRequest
+		}
+		writeErr(w, status, reason)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, toTaskDTO(view))
 }
 
 func validTaskStatus(status string) bool {

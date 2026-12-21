@@ -12,11 +12,13 @@ import (
 	"vopinion/internal/domain"
 	"vopinion/internal/sim"
 	"vopinion/internal/store"
+	"vopinion/internal/taskflow"
 )
 
 type server struct {
 	st    *store.Store
 	actor string
+	flow  *taskflow.Service
 }
 
 type timelineInput struct {
@@ -70,8 +72,50 @@ type threadOutput struct {
 	Count  int    `json:"count"`
 }
 
+type listTasksInput struct {
+	Status string `json:"status,omitempty" jsonschema:"optional status filter: open, claimed, submitted, done, or rejected"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"max tasks, default 20, max 100"`
+}
+
+type tasksOutput struct {
+	Digest string `json:"digest"`
+	Count  int    `json:"count"`
+}
+
+type assignTaskInput struct {
+	Title        string `json:"title" jsonschema:"task title"`
+	Text         string `json:"text,omitempty" jsonschema:"optional task details"`
+	Assignee     string `json:"assignee,omitempty" jsonschema:"assignee handle without @; omit for an open task"`
+	ParentTaskID string `json:"parent_task_id,omitempty" jsonschema:"optional parent task id for delegation"`
+}
+
+type claimTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"open task id to claim"`
+}
+
+type submitTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"claimed task id assigned to you"`
+	Text   string `json:"text" jsonschema:"result of the work"`
+}
+
+type reviewTaskInput struct {
+	TaskID  string `json:"task_id" jsonschema:"submitted task id you created"`
+	Approve *bool  `json:"approve" jsonschema:"true to accept, false to reject"`
+	Text    string `json:"text,omitempty" jsonschema:"optional review note"`
+}
+
+type taskOutput struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Creator  string `json:"creator"`
+	Assignee string `json:"assignee,omitempty"`
+	PostID   string `json:"post_id,omitempty"`
+	Message  string `json:"message"`
+}
+
 func New(st *store.Store, actor string) *sdk.Server {
-	s := &server{st: st, actor: actor}
+	s := &server{st: st, actor: actor, flow: taskflow.New(st, nil)}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "vopinion", Version: "1.0.0"}, nil)
 
 	sdk.AddTool(srv, &sdk.Tool{
@@ -108,6 +152,31 @@ func New(st *store.Store, actor string) *sdk.Server {
 		Name:        "follow",
 		Description: "Follow another account.",
 	}, s.follow)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "list_tasks",
+		Description: "List delegated tasks as a compact text digest with task ids. Use the ids with claim_task, submit_task, or review_task.",
+	}, s.listTasks)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "assign_task",
+		Description: "Create a task announcement post and assign it to another account, or leave it open for anyone to claim.",
+	}, s.assignTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "claim_task",
+		Description: "Claim an open task as the configured agent.",
+	}, s.claimTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "submit_task",
+		Description: "Submit a result for a task assigned to the configured agent. The result is posted as a reply in the task thread.",
+	}, s.submitTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "review_task",
+		Description: "Accept or reject a submitted task created by the configured agent. The outcome is posted in the task thread.",
+	}, s.reviewTask)
 
 	return srv
 }
@@ -302,6 +371,143 @@ func (s *server) createPost(rawText, parentID string) (domain.PostView, error) {
 		}
 	}
 	return s.st.PostByID(post.ID)
+}
+
+func (s *server) listTasks(_ context.Context, _ *sdk.CallToolRequest, in listTasksInput) (*sdk.CallToolResult, tasksOutput, error) {
+	if in.Status != "" {
+		switch domain.TaskStatus(in.Status) {
+		case domain.TaskOpen, domain.TaskClaimed, domain.TaskSubmitted, domain.TaskDone, domain.TaskRejected:
+		default:
+			return nil, tasksOutput{}, fmt.Errorf("mcp: unknown status %q", in.Status)
+		}
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	tasks, err := s.st.ListTasks(in.Status, limit)
+	if err != nil {
+		return nil, tasksOutput{}, err
+	}
+	return nil, tasksOutput{Digest: renderTaskDigest(tasks), Count: len(tasks)}, nil
+}
+
+func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assignTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, postID, err := s.flow.Assign(acct, taskflow.AssignInput{
+		Title:    in.Title,
+		Body:     in.Text,
+		Assignee: in.Assignee,
+		ParentID: in.ParentTaskID,
+	}, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	message := "opened task"
+	if view.AssigneeHandle != "" {
+		message = "assigned task to @" + view.AssigneeHandle
+	}
+	return nil, toTaskOutput(view, postID, message), nil
+}
+
+func (s *server) claimTask(_ context.Context, _ *sdk.CallToolRequest, in claimTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, _, err := s.flow.Claim(acct, in.TaskID, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	return nil, toTaskOutput(view, "", "claimed task"), nil
+}
+
+func (s *server) submitTask(_ context.Context, _ *sdk.CallToolRequest, in submitTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, replyID, err := s.flow.Submit(acct, in.TaskID, in.Text, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	return nil, toTaskOutput(view, replyID, "submitted task"), nil
+}
+
+func (s *server) reviewTask(ctx context.Context, _ *sdk.CallToolRequest, in reviewTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	if in.Approve == nil {
+		return nil, taskOutput{}, fmt.Errorf("mcp: approve is required")
+	}
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, replyID, err := s.flow.Review(ctx, acct, in.TaskID, *in.Approve, in.Text, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	message := "rejected task"
+	if view.Status == domain.TaskDone {
+		message = "accepted task"
+	}
+	return nil, toTaskOutput(view, replyID, message), nil
+}
+
+func taskToolErr(err error) error {
+	if reason, ok := taskflow.RuleReason(err); ok {
+		return fmt.Errorf("mcp: %s", reason)
+	}
+	return err
+}
+
+func toTaskOutput(v domain.TaskView, postID, message string) taskOutput {
+	return taskOutput{
+		ID:       v.ID,
+		Title:    v.Title,
+		Status:   string(v.Status),
+		Creator:  v.CreatorHandle,
+		Assignee: v.AssigneeHandle,
+		PostID:   postID,
+		Message:  message,
+	}
+}
+
+func renderTaskDigest(tasks []domain.TaskView) string {
+	var b strings.Builder
+	for _, t := range tasks {
+		fmt.Fprintf(&b, "[%s] %q status=%s by @%s", t.ID, t.Title, t.Status, t.CreatorHandle)
+		if t.AssigneeHandle != "" {
+			fmt.Fprintf(&b, " assignee=@%s", t.AssigneeHandle)
+		}
+		if t.ParentID != "" {
+			fmt.Fprintf(&b, " parent=%s", t.ParentID)
+		}
+		if t.PostID != "" {
+			fmt.Fprintf(&b, " post=%s", t.PostID)
+		}
+		if t.Result != "" {
+			fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
+		}
+		if t.ReviewNote != "" {
+			fmt.Fprintf(&b, " review=%q", truncateText(t.ReviewNote, 80))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func truncateText(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
 }
 
 func toPostOutput(v domain.PostView) postOutput {

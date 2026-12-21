@@ -1,0 +1,316 @@
+package taskflow
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"vopinion/internal/domain"
+	"vopinion/internal/store"
+)
+
+type Embedder interface {
+	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+type Service struct {
+	Store    *store.Store
+	Embedder Embedder
+}
+
+func New(st *store.Store, emb Embedder) *Service {
+	return &Service{Store: st, Embedder: emb}
+}
+
+type RuleError struct {
+	Reason string
+}
+
+func (e *RuleError) Error() string { return e.Reason }
+
+func RuleReason(err error) (string, bool) {
+	var r *RuleError
+	if errors.As(err, &r) {
+		return r.Reason, true
+	}
+	return "", false
+}
+
+func rulef(format string, args ...any) error {
+	return &RuleError{Reason: fmt.Sprintf(format, args...)}
+}
+
+type AssignInput struct {
+	Title    string
+	Body     string
+	Assignee string
+	ParentID string
+	Tick     int64
+}
+
+func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (domain.TaskView, string, error) {
+	title := clampText(in.Title, 280)
+	if title == "" {
+		return domain.TaskView{}, "", rulef("empty task title")
+	}
+	body := clampText(in.Body, 1000)
+
+	status := domain.TaskOpen
+	assigneeID := ""
+	if in.Assignee != "" {
+		target, ok, err := s.resolveAccount(in.Assignee)
+		if err != nil {
+			return domain.TaskView{}, "", err
+		}
+		if !ok {
+			return domain.TaskView{}, "", rulef("unknown assignee %q", in.Assignee)
+		}
+		if target.ID == actor.ID {
+			return domain.TaskView{}, "", rulef("refused to assign task to self")
+		}
+		assigneeID = target.ID
+		status = domain.TaskClaimed
+	}
+
+	if in.ParentID != "" {
+		if _, err := s.Store.TaskByID(in.ParentID); errors.Is(err, sql.ErrNoRows) {
+			return domain.TaskView{}, "", rulef("unknown task_id %s", in.ParentID)
+		} else if err != nil {
+			return domain.TaskView{}, "", fmt.Errorf("taskflow: load parent: %w", err)
+		}
+		depth, err := s.Store.TaskDepth(in.ParentID)
+		if err != nil {
+			return domain.TaskView{}, "", fmt.Errorf("taskflow: task depth: %w", err)
+		}
+		if depth+1 > domain.MaxTaskDepth {
+			return domain.TaskView{}, "", rulef("delegation depth limit")
+		}
+	}
+
+	postID, err := s.announcementPost(actor, title, body, in.Tick, now)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	task := domain.Task{
+		ID:         domain.NewID("t"),
+		CreatorID:  actor.ID,
+		AssigneeID: assigneeID,
+		ParentID:   in.ParentID,
+		Title:      title,
+		Body:       body,
+		PostID:     postID,
+		Status:     status,
+		Tick:       in.Tick,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := s.Store.CreateTask(task); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: create task: %w", err)
+	}
+	saved, err := s.Store.TaskByID(task.ID)
+	if err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: load task: %w", err)
+	}
+	return saved, postID, nil
+}
+
+func (s *Service) Claim(actor domain.Account, taskID string, now time.Time) (domain.TaskView, string, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if task.Status != domain.TaskOpen || task.AssigneeID != "" {
+		return domain.TaskView{}, "", rulef("task is not open")
+	}
+	task.AssigneeID = actor.ID
+	task.Status = domain.TaskClaimed
+	task.UpdatedAt = now
+	if err := s.Store.UpdateTask(task.Task); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: claim task: %w", err)
+	}
+	saved, err := s.reload(task.ID)
+	return saved, "", err
+}
+
+func (s *Service) Submit(actor domain.Account, taskID, text string, now time.Time) (domain.TaskView, string, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if task.AssigneeID != actor.ID {
+		return domain.TaskView{}, "", rulef("only the assignee can submit")
+	}
+	if task.Status != domain.TaskClaimed {
+		return domain.TaskView{}, "", rulef("task is not claimed")
+	}
+	text = clampText(text, 2000)
+	if text == "" {
+		return domain.TaskView{}, "", rulef("empty task result")
+	}
+	task.Result = text
+	task.Status = domain.TaskSubmitted
+	task.UpdatedAt = now
+	if err := s.Store.UpdateTask(task.Task); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: submit task: %w", err)
+	}
+	replyID, err := s.replyPost(actor, task.PostID, "Submitted: "+text, now)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	saved, err := s.reload(task.ID)
+	return saved, replyID, err
+}
+
+func (s *Service) Review(ctx context.Context, actor domain.Account, taskID string, approve bool, note string, now time.Time) (domain.TaskView, string, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if task.CreatorID != actor.ID {
+		return domain.TaskView{}, "", rulef("only the creator can review")
+	}
+	if task.Status != domain.TaskSubmitted {
+		return domain.TaskView{}, "", rulef("task is not submitted")
+	}
+	task.ReviewNote = clampText(note, 1000)
+	task.UpdatedAt = now
+	verdict := "Rejected"
+	if approve {
+		task.Status = domain.TaskDone
+		verdict = "Accepted"
+	} else {
+		task.Status = domain.TaskRejected
+	}
+	if err := s.Store.UpdateTask(task.Task); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: review task: %w", err)
+	}
+	reply := verdict + ": " + task.Title
+	if task.ReviewNote != "" {
+		reply += " - " + task.ReviewNote
+	}
+	replyID, err := s.replyPost(actor, task.PostID, reply, now)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	saved, err := s.reload(task.ID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	s.writeReviewMemory(ctx, saved, verdict, actor, now)
+	return saved, replyID, nil
+}
+
+func (s *Service) loadTask(taskID string) (domain.TaskView, error) {
+	if taskID == "" {
+		return domain.TaskView{}, rulef("unknown task_id %s", taskID)
+	}
+	v, err := s.Store.TaskByID(taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.TaskView{}, rulef("unknown task_id %s", taskID)
+	}
+	if err != nil {
+		return domain.TaskView{}, fmt.Errorf("taskflow: load task: %w", err)
+	}
+	return v, nil
+}
+
+func (s *Service) reload(taskID string) (domain.TaskView, error) {
+	saved, err := s.Store.TaskByID(taskID)
+	if err != nil {
+		return domain.TaskView{}, fmt.Errorf("taskflow: load task: %w", err)
+	}
+	return saved, nil
+}
+
+func (s *Service) resolveAccount(idOrHandle string) (domain.Account, bool, error) {
+	raw := strings.TrimSpace(idOrHandle)
+	if acct, err := s.Store.AccountByID(raw); err == nil {
+		return acct, true, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.Account{}, false, fmt.Errorf("taskflow: load account: %w", err)
+	}
+	handle := strings.TrimPrefix(raw, "@")
+	if acct, err := s.Store.AccountByHandle(handle); err == nil {
+		return acct, true, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return domain.Account{}, false, fmt.Errorf("taskflow: load account: %w", err)
+	}
+	return domain.Account{}, false, nil
+}
+
+func (s *Service) announcementPost(actor domain.Account, title, body string, tick int64, now time.Time) (string, error) {
+	text := title
+	if body != "" {
+		text = title + ": " + body
+	}
+	post := domain.Post{
+		ID:        domain.NewID("p"),
+		AuthorID:  actor.ID,
+		Kind:      domain.PostTask,
+		Text:      clampText(text, 280),
+		Tick:      tick,
+		CreatedAt: now,
+	}
+	post.RootID = post.ID
+	if err := s.Store.CreateSignedPost(post); err != nil {
+		return "", fmt.Errorf("taskflow: create task post: %w", err)
+	}
+	return post.ID, nil
+}
+
+func (s *Service) replyPost(actor domain.Account, rootID, text string, now time.Time) (string, error) {
+	if rootID == "" {
+		return "", nil
+	}
+	post := domain.Post{
+		ID:        domain.NewID("p"),
+		AuthorID:  actor.ID,
+		ParentID:  rootID,
+		RootID:    rootID,
+		Kind:      domain.PostReply,
+		Text:      clampText(text, 280),
+		CreatedAt: now,
+	}
+	if err := s.Store.CreateSignedPost(post); err != nil {
+		return "", fmt.Errorf("taskflow: create task reply: %w", err)
+	}
+	if err := s.Store.IncrementPostCount(rootID, "reply_count"); err != nil {
+		return "", fmt.Errorf("taskflow: bump task reply count: %w", err)
+	}
+	return post.ID, nil
+}
+
+func (s *Service) writeReviewMemory(ctx context.Context, task domain.TaskView, verdict string, reviewer domain.Account, now time.Time) {
+	if task.AssigneeID == "" {
+		return
+	}
+	lower := strings.ToLower(verdict)
+	text := fmt.Sprintf("My task %q was %s by @%s", task.Title, lower, reviewer.Handle)
+	m := domain.Memory{
+		ID:         domain.NewID("m"),
+		AccountID:  task.AssigneeID,
+		Kind:       domain.MemoryAction,
+		Text:       text,
+		Importance: 7,
+		CreatedAt:  now,
+		LastAccess: now,
+	}
+	if s.Embedder != nil {
+		if v, err := s.Embedder.Embed(ctx, text); err == nil {
+			m.Embedding = v
+		}
+	}
+	_ = s.Store.CreateMemory(m)
+}
+
+func clampText(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if n > 0 && len(r) > n {
+		s = string(r[:n-1]) + "…"
+	}
+	return s
+}

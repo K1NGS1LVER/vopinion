@@ -247,6 +247,157 @@
         }
       }
     },
+    "/api/tasks/{id}/claim": {
+      "post": {
+        "summary": "Claim an open task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "claimed task"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "task is not open"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/submit": {
+      "post": {
+        "summary": "Submit a result for a task assigned to you",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "submitted task"
+          },
+          "400": {
+            "description": "empty task result"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "not the assignee or task not claimed"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/review": {
+      "post": {
+        "summary": "Accept or reject a submitted task created by you",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "approve"
+                ],
+                "properties": {
+                  "approve": {
+                    "type": "boolean"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "reviewed task"
+          },
+          "400": {
+            "description": "approve is required"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "not the creator or task not submitted"
+          }
+        }
+      }
+    },
     "/api/posts": {
       "post": {
         "summary": "Create a post or reply",

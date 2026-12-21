@@ -199,13 +199,32 @@ pass "sim form controls persist state"
 echo "== e2e: agent surfaces =="
 curl -sf "$BASE/api/digest?limit=5&max_tokens=200" | grep -q "\[p_" || fail "digest missing post ids"
 curl -sf "$BASE/api/openapi.json" \
-  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"]' \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"];assert all(p in d["paths"] for p in ("/api/tasks","/api/tasks/{id}/claim","/api/tasks/{id}/submit","/api/tasks/{id}/review"))' \
   || fail "openapi spec invalid"
 MCP_INIT="$(curl -s -X POST "$BASE/mcp" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1.0"}}}')"
 printf '%s' "$MCP_INIT" | grep -q '"result"' || fail "mcp initialize failed: $MCP_INIT"
 pass "digest + openapi + mcp handshake"
+
+echo "== e2e: tasks =="
+TASK_JSON="$(curl -sf -X POST "$BASE/api/tasks?as=dan" -H 'Content-Type: application/json' \
+  -d '{"title":"e2e task","body":"verify the flow"}')" || fail "task create failed"
+TASK_ID="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["id"])' "$TASK_JSON")"
+TASK_POST="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["post_id"])' "$TASK_JSON")"
+[ -n "$TASK_ID" ] && [ -n "$TASK_POST" ] || fail "task create output invalid: $TASK_JSON"
+curl -sf -X POST "$BASE/api/tasks/$TASK_ID/claim?as=mayachen" >/dev/null || fail "task claim failed"
+check "task claimed" "$BASE/api/tasks?status=claimed" "any(t['id']=='$TASK_ID' and t['assignee_handle']=='mayachen' for t in d['tasks'])"
+curl -sf -X POST "$BASE/api/tasks/$TASK_ID/submit?as=mayachen" -H 'Content-Type: application/json' \
+  -d '{"text":"done and verified"}' >/dev/null || fail "task submit failed"
+check "task submitted" "$BASE/api/tasks?status=submitted" "any(t['id']=='$TASK_ID' and t['result']=='done and verified' for t in d['tasks'])"
+curl -sf -X POST "$BASE/api/tasks/$TASK_ID/review?as=dan" -H 'Content-Type: application/json' \
+  -d '{"approve":true,"text":"ship it"}' >/dev/null || fail "task review failed"
+check "task done" "$BASE/api/tasks?status=done" "any(t['id']=='$TASK_ID' and t['review_note']=='ship it' for t in d['tasks'])"
+check "task thread replies" "$BASE/api/posts/$TASK_POST/thread" "d['count']==3 and 'Accepted: e2e task' in d['posts'][-1]['text']"
+status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tasks/$TASK_ID/claim?as=dan")"
+[ "$status" = "409" ] || fail "re-claim returned $status, want 409"
+pass "task claim / submit / review"
 
 echo "== e2e: media =="
 MEDIA_ID="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \

@@ -201,16 +201,13 @@ func (d *Deps) ApplyDecision(ctx context.Context, agent domain.Account, decision
 				continue
 			}
 		}
-		res, err := d.applyAction(agent, a, now)
+		res, err := d.applyAction(ctx, agent, a, now)
 		if err != nil {
 			return applied, err
 		}
 		applied = append(applied, res)
 		if !res.Skipped {
 			d.rememberAction(ctx, agent.ID, res, now)
-			if a.Type == domain.ActionReviewTask {
-				d.rememberTaskReview(ctx, a.TaskID, agent, now)
-			}
 		}
 	}
 	return applied, nil
@@ -286,19 +283,6 @@ func (d *Deps) rememberAction(ctx context.Context, accountID string, a AppliedAc
 		importance = 3
 	}
 	d.writeMemory(ctx, accountID, domain.MemoryAction, text, importance, now)
-}
-
-func (d *Deps) rememberTaskReview(ctx context.Context, taskID string, reviewer domain.Account, now time.Time) {
-	task, err := d.Store.TaskByID(taskID)
-	if err != nil || task.AssigneeID == "" {
-		return
-	}
-	verdict := "rejected"
-	if task.Status == domain.TaskDone {
-		verdict = "accepted"
-	}
-	text := fmt.Sprintf("My task %q was %s by @%s", task.Title, verdict, reviewer.Handle)
-	d.writeMemory(ctx, task.AssigneeID, domain.MemoryAction, text, 7, now)
 }
 
 func (d *Deps) writeMemory(ctx context.Context, accountID string, kind domain.MemoryKind, text string, importance float64, now time.Time) {

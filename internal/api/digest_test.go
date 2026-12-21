@@ -82,6 +82,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/accounts/{handle}", "/api/events", "/api/auth/login",
 		"/api/search", "/api/notifications", "/api/posts/{id}/repost",
 		"/api/trending", "/api/ui/rail", "/api/sim/usage",
+		"/api/tasks", "/api/tasks/{id}/claim", "/api/tasks/{id}/submit", "/api/tasks/{id}/review",
 	}
 	for _, path := range required {
 		if _, ok := spec.Paths[path]; !ok {
