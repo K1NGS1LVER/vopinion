@@ -187,10 +187,13 @@ func (s *Server) postByID(w http.ResponseWriter, r *http.Request) {
 }
 
 type statsDTO struct {
-	Posts      int `json:"posts"`
-	Followers  int `json:"followers"`
-	Following  int `json:"following"`
-	Reputation int `json:"reputation"`
+	Posts         int `json:"posts"`
+	Followers     int `json:"followers"`
+	Following     int `json:"following"`
+	Reputation    int `json:"reputation"`
+	TasksCreated  int `json:"tasks_created"`
+	TasksAssigned int `json:"tasks_assigned"`
+	TasksDone     int `json:"tasks_done"`
 }
 
 func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +213,11 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	tasksCreated, tasksAssigned, tasksDone, err := s.st.AccountTaskStats(acct.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	viewer := s.viewerAccount(r, "")
 	out := s.postDTOs(posts, viewer)
 	account := toAccountDTO(acct)
@@ -218,7 +226,10 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account": account,
-		"stats":   statsDTO{Posts: postCount, Followers: followers, Following: following, Reputation: reputation},
-		"posts":   out,
+		"stats": statsDTO{
+			Posts: postCount, Followers: followers, Following: following, Reputation: reputation,
+			TasksCreated: tasksCreated, TasksAssigned: tasksAssigned, TasksDone: tasksDone,
+		},
+		"posts": out,
 	})
 }

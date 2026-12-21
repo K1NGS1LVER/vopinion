@@ -177,6 +177,7 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		ID:        "t_inbox",
 		CreatorID: maya.ID,
 		Title:     "summarize incident",
+		Body:      "CUDA logs",
 		Status:    domain.TaskOpen,
 		CreatedAt: now,
 	}
@@ -187,9 +188,80 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		t.Fatalf("turn: %v", err)
 	}
 	prompt := fc.lastReq.Messages[len(fc.lastReq.Messages)-1].Content
-	for _, want := range []string{"[t_inbox]", "summarize incident", "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK"} {
+	for _, want := range []string{"[t_inbox]", "summarize incident", "matches=CUDA", "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK", "REOPEN_TASK"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestReopenTaskAction(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("devnull: %v", err)
+	}
+
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","target_id":"devnull","title":"check logs","text":"audit the queue"}]}`,
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("assign turn: %v", err)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	id := tasks[0].ID
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"draft"}]}`, id),
+	}
+	if _, err := d.RunTurn(context.Background(), dev.ID); err != nil {
+		t.Fatalf("submit turn: %v", err)
+	}
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"firm","actions":[{"type":"REVIEW_TASK","task_id":%q,"approve":false,"text":"needs numbers"}]}`, id),
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("reject turn: %v", err)
+	}
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"calm","actions":[{"type":"REOPEN_TASK","task_id":%q}]}`, id),
+	}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("reopen turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped || res.Applied[0].Summary != "reopened task: check logs" {
+		t.Fatalf("reopen applied = %+v", res.Applied)
+	}
+	reopened, _ := st.TaskByID(id)
+	if reopened.Status != domain.TaskClaimed || reopened.AssigneeID != dev.ID || reopened.Result != "" || reopened.ReviewNote != "needs numbers" {
+		t.Fatalf("reopened task = %+v", reopened)
+	}
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"p99 80ms"}]}`, id),
+	}
+	if _, err := d.RunTurn(context.Background(), dev.ID); err != nil {
+		t.Fatalf("resubmit turn: %v", err)
+	}
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"pleased","actions":[{"type":"REVIEW_TASK","task_id":%q,"approve":true,"text":"good"}]}`, id),
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("accept turn: %v", err)
+	}
+	final, _ := st.TaskByID(id)
+	if final.Status != domain.TaskDone {
+		t.Fatalf("final status = %s", final.Status)
+	}
+	thread, err := st.Thread(tasks[0].PostID, 20)
+	if err != nil {
+		t.Fatalf("thread: %v", err)
+	}
+	if len(thread) != 6 || !strings.Contains(thread[3].Text, "Reopened: check logs") {
+		t.Fatalf("thread = %+v", thread)
 	}
 }

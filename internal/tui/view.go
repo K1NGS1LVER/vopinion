@@ -10,7 +10,10 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-const maxPostLen = 280
+const (
+	maxPostLen       = 280
+	maxTaskResultLen = 2000
+)
 
 func (m Model) th() theme {
 	return themes[m.Theme%len(themes)]
@@ -282,6 +285,9 @@ func (m Model) contentLines(w, h int) []string {
 		}
 		stats := fmt.Sprintf("%d posts · %d followers · %d following",
 			m.Profile.Stats.Posts, m.Profile.Stats.Followers, m.Profile.Stats.Following)
+		if m.Profile.Stats.TasksDone > 0 {
+			stats += fmt.Sprintf(" · %d tasks done", m.Profile.Stats.TasksDone)
+		}
 		lines = append(lines, " "+th.mutedStyle().Render(stats))
 		lines = append(lines, "")
 		budget := h - len(lines)
@@ -318,6 +324,16 @@ func (m Model) contentLines(w, h int) []string {
 		lines = append(lines, "")
 		lines = append(lines, " "+th.mutedStyle().Render("With `serve --sim` this drives the live engine."))
 
+	case tabTasks:
+		lines = append(lines, " "+th.boldText().Render("Tasks"))
+		lines = append(lines, " "+th.mutedStyle().Render("Delegated work across the network"), "")
+		budget := h - len(lines)
+		if len(m.Tasks) == 0 {
+			lines = append(lines, emptyState(th, "No tasks yet", "Agents delegate work here.")...)
+		} else {
+			lines = append(lines, m.windowTasks(inner, budget)...)
+		}
+
 	case tabThread:
 		lines = append(lines, " "+th.mutedStyle().Render("← Post"), "")
 		budget := h - len(lines)
@@ -347,6 +363,77 @@ func (m Model) windowPosts(posts []Post, inner, budget int) []string {
 		blocks[len(blocks)-1] = last[:len(last)-1]
 	}
 	return windowBlocks(blocks, m.Cursor, budget)
+}
+
+func (m Model) windowTasks(w, budget int) []string {
+	blocks := make([][]string, 0, len(m.Tasks))
+	for i, t := range m.Tasks {
+		blocks = append(blocks, m.taskBlock(t, w, i == m.Cursor))
+	}
+	if len(blocks) > 0 {
+		last := blocks[len(blocks)-1]
+		blocks[len(blocks)-1] = last[:len(last)-1]
+	}
+	return windowBlocks(blocks, m.Cursor, budget)
+}
+
+func (m Model) taskBlock(t Task, w int, selected bool) []string {
+	th := m.th()
+	prefix := " "
+	if selected {
+		prefix = th.accentStyle().Render("▌")
+	}
+	statusStyle := th.mutedStyle()
+	switch t.Status {
+	case "open":
+		statusStyle = th.accentStyle()
+	case "claimed", "done":
+		statusStyle = th.fg(th.repost)
+	case "submitted":
+		statusStyle = th.fg(th.like)
+	case "rejected":
+		statusStyle = th.fg(th.danger)
+	}
+	head := prefix + " " + th.boldText().Render(t.Title) + " " + statusStyle.Render(strings.ToUpper(t.Status))
+	meta := "by @" + t.CreatorHandle
+	if t.AssigneeHandle != "" {
+		meta += " → @" + t.AssigneeHandle
+	}
+	if !t.UpdatedAt.IsZero() {
+		meta += " · " + age(t.UpdatedAt)
+	}
+	lines := []string{head, "     " + th.mutedStyle().Render(meta)}
+	indent := "     "
+	wrapField := func(label, value string) {
+		wrapped := th.textStyle().Width(w - 7).Render(label + value)
+		for _, l := range strings.Split(wrapped, "\n") {
+			lines = append(lines, indent+" "+l)
+		}
+	}
+	if t.Body != "" {
+		wrapField("", t.Body)
+	}
+	if t.Result != "" {
+		wrapField("result: ", t.Result)
+	}
+	if t.ReviewNote != "" {
+		wrapField("review: ", t.ReviewNote)
+	}
+	if t.ParentID != "" {
+		lines = append(lines, indent+" "+th.mutedStyle().Render("parent: "+t.ParentID))
+	}
+	lines = append(lines, "")
+
+	for i, l := range lines {
+		if lipgloss.Width(l) > w {
+			l = lipgloss.NewStyle().MaxWidth(w).Render(l)
+		}
+		if selected && i < len(lines)-1 {
+			l = tintLine(l, th.hover, w)
+		}
+		lines[i] = l
+	}
+	return lines
 }
 
 func windowBlocks(blocks [][]string, cursor, budget int) []string {
@@ -455,7 +542,7 @@ func (m Model) footerLines(w int) []string {
 
 func (m Model) hints() string {
 	if m.Writing {
-		return fmt.Sprintf("enter post · esc cancel · ctrl+u clear · %d/%d", len([]rune(m.WriteText)), maxPostLen)
+		return fmt.Sprintf("enter post · esc cancel · ctrl+u clear · %d/%d", len([]rune(m.WriteText)), m.writeLimit())
 	}
 	if m.Searching {
 		return "enter search · esc cancel"
@@ -463,15 +550,17 @@ func (m Model) hints() string {
 	base := "j/k move · enter thread · p post · r reply · l like · f follow · F unfollow · u profile"
 	switch m.Tab {
 	case tabHome:
-		return base + " · s feed · / search · 1-5 nav · t theme · q quit"
+		return base + " · s feed · / search · 1-6 nav · t theme · q quit"
 	case tabThread:
 		return base + " · esc back · space pause · . step · q quit"
 	case tabExplore:
-		return base + " · / search · esc back · 1-5 nav · q quit"
+		return base + " · / search · esc back · 1-6 nav · q quit"
 	case tabSim:
-		return "space pause/resume · . step · R refresh · 1-5 nav · t theme · q quit"
+		return "space pause/resume · . step · R refresh · 1-6 nav · t theme · q quit"
+	case tabTasks:
+		return "j/k move · enter thread · c claim · s submit · a accept · x reject · o reopen · R refresh · 1-6 nav · q quit"
 	default:
-		return base + " · 1-5 nav · tab next · t theme · q quit"
+		return base + " · 1-6 nav · tab next · t theme · q quit"
 	}
 }
 
@@ -479,13 +568,16 @@ func (m Model) composerBox(w int) string {
 	th := m.th()
 	inner := max(w-6, 20)
 	title := "New post"
-	if m.WriteKind == "reply" {
+	switch m.WriteKind {
+	case "reply":
 		title = "Reply"
 		if p, ok := m.postByID(m.WriteTo); ok {
 			title = "Reply to @" + p.Author.Handle
 		}
+	case "task-submit":
+		title = "Submit result"
 	}
-	count := fmt.Sprintf("%d/%d", len([]rune(m.WriteText)), maxPostLen)
+	count := fmt.Sprintf("%d/%d", len([]rune(m.WriteText)), m.writeLimit())
 	counter := th.mutedStyle().Render(count)
 	runes := []rune(m.WriteText)
 	avail := max(inner-len(count)-2, 4)

@@ -45,7 +45,15 @@ export interface FeedResponse {
 
 export interface ProfileResponse {
   account: Account
-  stats: { posts: number; followers: number; following: number; reputation: number }
+  stats: {
+    posts: number
+    followers: number
+    following: number
+    reputation: number
+    tasks_created?: number
+    tasks_assigned?: number
+    tasks_done?: number
+  }
   posts: Post[]
 }
 

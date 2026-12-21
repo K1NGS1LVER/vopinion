@@ -109,6 +109,55 @@ func TestClientSearchNotificationsAccountsProfile(t *testing.T) {
 	}
 }
 
+func TestClientTaskMethods(t *testing.T) {
+	var calls []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"count":1,"tasks":[{"id":"t1","title":"job","status":"open","creator_handle":"mayachen"}]}`))
+	})
+	mux.HandleFunc("/api/tasks/t1/claim", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "claim as="+r.URL.Query().Get("as"))
+		_, _ = w.Write([]byte(`{"id":"t1","status":"claimed"}`))
+	})
+	mux.HandleFunc("/api/tasks/t1/submit", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, "submit "+body["text"])
+		_, _ = w.Write([]byte(`{"id":"t1","status":"submitted"}`))
+	})
+	mux.HandleFunc("/api/tasks/t1/review", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, "review")
+		_, _ = w.Write([]byte(`{"id":"t1","status":"done"}`))
+	})
+	mux.HandleFunc("/api/tasks/t1/reopen", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "reopen")
+		_, _ = w.Write([]byte(`{"id":"t1","status":"claimed"}`))
+	})
+	c := fakeAPI(t, mux)
+	tasks, err := c.Tasks("")
+	if err != nil || len(tasks) != 1 || tasks[0].ID != "t1" {
+		t.Fatalf("tasks = %+v err=%v", tasks, err)
+	}
+	if _, err := c.ClaimTask("t1"); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := c.SubmitTask("t1", "done"); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if _, err := c.ReviewTask("t1", true, "ok"); err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	if _, err := c.ReopenTask("t1"); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	want := "claim as=dan|submit done|review|reopen"
+	if strings.Join(calls, "|") != want {
+		t.Fatalf("calls = %v, want %s", calls, want)
+	}
+}
+
 func TestSimKeysDriveTheEngine(t *testing.T) {
 	state := SimState{Running: true, Speed: 1, Tick: 5, RNGSeed: 42}
 	var calls []string

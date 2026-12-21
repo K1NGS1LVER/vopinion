@@ -72,7 +72,7 @@ func TestToolsListed(t *testing.T) {
 	}
 	want := []string{
 		"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow",
-		"list_tasks", "assign_task", "claim_task", "submit_task", "review_task",
+		"list_tasks", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
 	}
 	got := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -379,6 +379,58 @@ func TestTaskToolsLifecycle(t *testing.T) {
 
 	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
 		Name:      "review_task",
+		Arguments: map[string]any{"task_id": id, "approve": false, "text": "needs numbers"},
+	})
+	if err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("reject tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	if out["status"] != "rejected" {
+		t.Fatalf("reject output = %v", out)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "reopen_task",
+		Arguments: map[string]any{"task_id": id},
+	})
+	if err != nil {
+		t.Fatalf("assignee reopen: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("assignee reopen should fail: %v", res.Content)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "reopen_task",
+		Arguments: map[string]any{"task_id": id},
+	})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("reopen tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	if out["status"] != "claimed" || out["assignee"] != "mayachen" || out["post_id"] == "" {
+		t.Fatalf("reopen output = %v", out)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "submit_task",
+		Arguments: map[string]any{"task_id": id, "text": "p99 down to 80ms with chart"},
+	})
+	if err != nil {
+		t.Fatalf("resubmit: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("resubmit tool error: %v", res.Content)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "review_task",
 		Arguments: map[string]any{"task_id": id, "approve": true, "text": "good work"},
 	})
 	if err != nil {
@@ -396,14 +448,23 @@ func TestTaskToolsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("thread: %v", err)
 	}
-	if len(posts) != 3 {
+	if len(posts) != 6 {
 		t.Fatalf("thread posts = %d", len(posts))
 	}
 	if !strings.Contains(posts[1].Text, "Submitted: p99 down to 80ms") {
 		t.Fatalf("submit reply = %q", posts[1].Text)
 	}
-	if !strings.Contains(posts[2].Text, "Accepted: check the queue") {
-		t.Fatalf("review reply = %q", posts[2].Text)
+	if !strings.Contains(posts[2].Text, "Rejected: check the queue") {
+		t.Fatalf("reject reply = %q", posts[2].Text)
+	}
+	if !strings.Contains(posts[3].Text, "Reopened: check the queue") {
+		t.Fatalf("reopen reply = %q", posts[3].Text)
+	}
+	if !strings.Contains(posts[4].Text, "Submitted: p99 down to 80ms with chart") {
+		t.Fatalf("resubmit reply = %q", posts[4].Text)
+	}
+	if !strings.Contains(posts[5].Text, "Accepted: check the queue") {
+		t.Fatalf("review reply = %q", posts[5].Text)
 	}
 
 	memories, err := st.MemoriesFor(accountID(t, st, "mayachen"), 10)

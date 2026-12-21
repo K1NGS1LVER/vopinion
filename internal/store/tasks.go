@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"sort"
+	"strings"
 	"time"
 
 	"vopinion/internal/domain"
@@ -123,18 +125,55 @@ func (s *Store) TaskInbox(accountID string, limit int) ([]domain.TaskView, error
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := s.db.Query(`SELECT `+taskCols+` `+taskJoin+`
+	active, err := s.queryTasks(`SELECT `+taskCols+` `+taskJoin+`
 		WHERE (t.assignee_id = ? AND t.status IN ('claimed', 'submitted'))
 		   OR (t.creator_id = ? AND t.status = 'submitted')
-		   OR t.status = 'open'
-		ORDER BY CASE WHEN t.assignee_id = ? THEN 0 WHEN t.creator_id = ? THEN 1 ELSE 2 END,
+		ORDER BY CASE WHEN t.assignee_id = ? THEN 0 ELSE 1 END,
 		         t.updated_at DESC, t.rowid DESC LIMIT ?`,
-		accountID, accountID, accountID, accountID, limit)
+		accountID, accountID, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(active) >= limit {
+		return active[:limit], nil
+	}
+
+	open, err := s.queryTasks(`SELECT ` + taskCols + ` ` + taskJoin + `
+		WHERE t.status = 'open'
+		ORDER BY t.updated_at DESC, t.rowid DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+
+	var skills []string
+	if p, err := s.PersonaByAccount(accountID); err == nil {
+		skills = p.Skills
+	}
+	for i := range open {
+		open[i].MatchSkills = matchedSkills(skills, open[i].Title+" "+open[i].Body)
+	}
+	sort.SliceStable(open, func(i, j int) bool {
+		return len(open[i].MatchSkills) > len(open[j].MatchSkills)
+	})
+
+	out := make([]domain.TaskView, 0, limit)
+	out = append(out, active...)
+	for _, t := range open {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (s *Store) queryTasks(query string, args ...any) ([]domain.TaskView, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]domain.TaskView, 0, limit)
+	out := []domain.TaskView{}
 	for rows.Next() {
 		v, err := scanTaskView(rows)
 		if err != nil {
@@ -143,6 +182,40 @@ func (s *Store) TaskInbox(accountID string, limit int) ([]domain.TaskView, error
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+func matchedSkills(skills []string, text string) []string {
+	lower := strings.ToLower(text)
+	var out []string
+	for _, skill := range skills {
+		term := strings.ToLower(strings.TrimSpace(skill))
+		if term != "" && containsTerm(lower, term) {
+			out = append(out, skill)
+		}
+	}
+	return out
+}
+
+func containsTerm(text, term string) bool {
+	for start := 0; start <= len(text)-len(term); {
+		idx := strings.Index(text[start:], term)
+		if idx < 0 {
+			return false
+		}
+		idx += start
+		beforeOK := idx == 0 || !isTermByte(text[idx-1])
+		after := idx + len(term)
+		afterOK := after == len(text) || !isTermByte(text[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = idx + 1
+	}
+	return false
+}
+
+func isTermByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }
 
 func (s *Store) TaskNotifications(accountID string, limit int) ([]domain.TaskView, error) {
@@ -230,4 +303,14 @@ func (s *Store) TaskStats() (TaskStats, error) {
 		return TaskStats{}, err
 	}
 	return st, nil
+}
+
+func (s *Store) AccountTaskStats(accountID string) (created, assigned, done int, err error) {
+	err = s.db.QueryRow(`
+		SELECT
+		  (SELECT COUNT(*) FROM tasks WHERE creator_id = ?),
+		  (SELECT COUNT(*) FROM tasks WHERE assignee_id = ?),
+		  (SELECT COUNT(*) FROM tasks WHERE assignee_id = ? AND status = 'done')`,
+		accountID, accountID, accountID).Scan(&created, &assigned, &done)
+	return
 }

@@ -41,12 +41,33 @@ type Account struct {
 	Following   bool   `json:"following"`
 }
 
+type Task struct {
+	ID             string    `json:"id"`
+	CreatorID      string    `json:"creator_id"`
+	CreatorHandle  string    `json:"creator_handle"`
+	AssigneeID     string    `json:"assignee_id"`
+	AssigneeHandle string    `json:"assignee_handle"`
+	ParentID       string    `json:"parent_id"`
+	PostID         string    `json:"post_id"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body"`
+	Status         string    `json:"status"`
+	Result         string    `json:"result"`
+	ReviewNote     string    `json:"review_note"`
+	Tick           int64     `json:"tick"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
 type Profile struct {
 	Account Account `json:"account"`
 	Stats   struct {
-		Posts     int `json:"posts"`
-		Followers int `json:"followers"`
-		Following int `json:"following"`
+		Posts         int `json:"posts"`
+		Followers     int `json:"followers"`
+		Following     int `json:"following"`
+		TasksCreated  int `json:"tasks_created"`
+		TasksAssigned int `json:"tasks_assigned"`
+		TasksDone     int `json:"tasks_done"`
 	} `json:"stats"`
 	Posts []Post `json:"posts"`
 }
@@ -140,6 +161,43 @@ func (c *Client) Notifications() ([]Post, error) {
 func (c *Client) Profile(handle string) (Profile, error) {
 	var out Profile
 	err := c.getJSON(c.Base+"/api/accounts/"+url.PathEscape(handle), &out)
+	return out, err
+}
+
+func (c *Client) Tasks(status string) ([]Task, error) {
+	u := c.Base + "/api/tasks?limit=200"
+	if status != "" {
+		u += "&status=" + url.QueryEscape(status)
+	}
+	var out struct {
+		Tasks []Task `json:"tasks"`
+	}
+	if err := c.getJSON(u, &out); err != nil {
+		return nil, err
+	}
+	return out.Tasks, nil
+}
+
+func (c *Client) ClaimTask(id string) (Task, error) {
+	return c.taskAction(id, "claim", nil)
+}
+
+func (c *Client) SubmitTask(id, text string) (Task, error) {
+	return c.taskAction(id, "submit", map[string]string{"text": text})
+}
+
+func (c *Client) ReviewTask(id string, approve bool, note string) (Task, error) {
+	return c.taskAction(id, "review", map[string]any{"approve": approve, "text": note})
+}
+
+func (c *Client) ReopenTask(id string) (Task, error) {
+	return c.taskAction(id, "reopen", nil)
+}
+
+func (c *Client) taskAction(id, action string, body any) (Task, error) {
+	u := c.Base + "/api/tasks/" + url.PathEscape(id) + "/" + action + "?as=" + url.QueryEscape(c.Actor)
+	var out Task
+	err := c.postJSON(u, body, &out)
 	return out, err
 }
 

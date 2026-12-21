@@ -335,6 +335,20 @@ func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.A
 		}
 		return out, nil
 
+	case domain.ActionReopenTask:
+		view, replyID, err := d.taskFlow().Reopen(agent, a.TaskID, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
+			out.Skipped = true
+			out.Reason = reason
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		out.PostID = replyID
+		out.Summary = "reopened task: " + view.Title
+		return out, nil
+
 	default:
 		out.Skipped = true
 		out.Reason = "unsupported action " + string(a.Type)

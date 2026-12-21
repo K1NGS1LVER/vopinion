@@ -247,6 +247,25 @@
         }
       }
     },
+    "/api/tasks/events": {
+      "get": {
+        "summary": "Stream task events over SSE",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of task events"
+          }
+        }
+      }
+    },
     "/api/tasks/{id}/claim": {
       "post": {
         "summary": "Claim an open task",
@@ -394,6 +413,42 @@
           },
           "409": {
             "description": "not the creator or task not submitted"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/reopen": {
+      "post": {
+        "summary": "Reopen a rejected task created by you",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "reopened task"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "not the creator or task not rejected"
           }
         }
       }

@@ -15,10 +15,11 @@ const (
 	tabNotifications
 	tabProfile
 	tabSim
+	tabTasks
 	tabThread
 )
 
-var navTabs = []tab{tabHome, tabExplore, tabNotifications, tabProfile, tabSim}
+var navTabs = []tab{tabHome, tabExplore, tabNotifications, tabProfile, tabSim, tabTasks}
 
 func tabLabel(t tab) string {
 	switch t {
@@ -32,6 +33,8 @@ func tabLabel(t tab) string {
 		return "Profile"
 	case tabSim:
 		return "Sim"
+	case tabTasks:
+		return "Tasks"
 	case tabThread:
 		return "Post"
 	}
@@ -59,6 +62,11 @@ type searchMsg struct {
 	people []Account
 }
 type notifsMsg []Post
+type tasksMsg []Task
+type taskDoneMsg struct {
+	status string
+	tasks  []Task
+}
 type profileMsg Profile
 type followedMsg struct {
 	handle    string
@@ -85,6 +93,8 @@ type Model struct {
 	People       []Account
 
 	Notifs []Post
+
+	Tasks []Task
 
 	Profile      Profile
 	ProfilePosts []Post
@@ -194,6 +204,16 @@ func (m Model) loadProfile(handle string) tea.Cmd {
 	}
 }
 
+func (m Model) loadTasks() tea.Cmd {
+	return func() tea.Msg {
+		tasks, err := m.Client.Tasks("")
+		if err != nil {
+			return errMsg{err}
+		}
+		return tasksMsg(tasks)
+	}
+}
+
 func (m Model) subscribe() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -267,6 +287,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.Tab == tabNotifications {
 			m.clampCursor()
 		}
+
+	case tasksMsg:
+		m.Tasks = []Task(msg)
+		if m.Tab == tabTasks {
+			m.clampCursor()
+		}
+
+	case taskDoneMsg:
+		m.Tasks = msg.tasks
+		m.Status = msg.status
+		m.clampCursor()
 
 	case profileMsg:
 		m.Profile = Profile(msg)
@@ -349,6 +380,8 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.goTab(tabProfile)
 	case "5":
 		return m.goTab(tabSim)
+	case "6":
+		return m.goTab(tabTasks)
 
 	case "t":
 		m.Theme = (m.Theme + 1) % len(themes)
@@ -358,7 +391,7 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.loadFeed(), m.loadSim(), m.loadAccounts(), m.loadTrending(), m.refreshTab())
 
 	case "j", "down":
-		if m.Cursor < m.listLen()-1 {
+		if m.Cursor < m.cursorLen()-1 {
 			m.Cursor++
 		}
 
@@ -371,11 +404,14 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Cursor = 0
 
 	case "G":
-		m.Cursor = max(0, m.listLen()-1)
+		m.Cursor = max(0, m.cursorLen()-1)
 
 	case "enter":
 		if m.Tab == tabThread {
 			break
+		}
+		if m.Tab == tabTasks {
+			return m.openTaskThread()
 		}
 		return m.openThread()
 
@@ -423,6 +459,29 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.Status = "feed: " + strategyLabel(m.Strategy)
 			return m, m.loadFeed()
 		}
+		if m.Tab == tabTasks {
+			return m.startTaskSubmit()
+		}
+
+	case "c":
+		if m.Tab == tabTasks {
+			return m.claimTask()
+		}
+
+	case "a":
+		if m.Tab == tabTasks {
+			return m.reviewTask(true)
+		}
+
+	case "x":
+		if m.Tab == tabTasks {
+			return m.reviewTask(false)
+		}
+
+	case "o":
+		if m.Tab == tabTasks {
+			return m.reopenTask()
+		}
 
 	case "/":
 		if m.Tab == tabExplore {
@@ -455,6 +514,10 @@ func (m Model) goTab(t tab) (tea.Model, tea.Cmd) {
 	case tabProfile:
 		if changed {
 			return m, m.loadProfile(m.Client.Actor)
+		}
+	case tabTasks:
+		if changed {
+			return m, m.loadTasks()
 		}
 	}
 	return m, nil
@@ -494,8 +557,8 @@ func (m Model) updateWriting(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		runes := []rune(m.WriteText + msg.Text)
-		if len(runes) > maxPostLen {
-			runes = runes[:maxPostLen]
+		if limit := m.writeLimit(); len(runes) > limit {
+			runes = runes[:limit]
 		}
 		m.WriteText = string(runes)
 	}
@@ -526,6 +589,12 @@ func (m Model) updateSearch(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) submit(text string) tea.Cmd {
+	if m.WriteKind == "task-submit" {
+		id := m.WriteTo
+		return taskActionCmd(m.Client, "submitted task", func(c *Client) (Task, error) {
+			return c.SubmitTask(id, text)
+		})
+	}
 	parent := ""
 	if m.WriteKind == "reply" {
 		parent = m.WriteTo
@@ -563,6 +632,82 @@ func (m Model) like() (tea.Model, tea.Cmd) {
 			return errMsg{err}
 		}
 		return postMsg(p)
+	}
+}
+
+func (m Model) openTaskThread() (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.PostID == "" {
+		return m, nil
+	}
+	return m, func() tea.Msg {
+		posts, err := m.Client.Thread(t.PostID)
+		if err != nil {
+			return errMsg{err}
+		}
+		return threadMsg{root: t.PostID, posts: posts}
+	}
+}
+
+func (m Model) claimTask() (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.Status != "open" {
+		return m, nil
+	}
+	id := t.ID
+	return m, taskActionCmd(m.Client, "claimed task", func(c *Client) (Task, error) {
+		return c.ClaimTask(id)
+	})
+}
+
+func (m Model) startTaskSubmit() (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.Status != "claimed" || t.AssigneeHandle != m.Client.Actor {
+		return m, nil
+	}
+	m.Writing = true
+	m.WriteKind = "task-submit"
+	m.WriteTo = t.ID
+	m.WriteText = ""
+	return m, nil
+}
+
+func (m Model) reviewTask(approve bool) (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.Status != "submitted" || t.CreatorHandle != m.Client.Actor {
+		return m, nil
+	}
+	id := t.ID
+	status := "accepted task"
+	if !approve {
+		status = "rejected task"
+	}
+	return m, taskActionCmd(m.Client, status, func(c *Client) (Task, error) {
+		return c.ReviewTask(id, approve, "")
+	})
+}
+
+func (m Model) reopenTask() (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.Status != "rejected" || t.CreatorHandle != m.Client.Actor {
+		return m, nil
+	}
+	id := t.ID
+	return m, taskActionCmd(m.Client, "reopened task", func(c *Client) (Task, error) {
+		return c.ReopenTask(id)
+	})
+}
+
+func taskActionCmd(c *Client, status string, fn func(*Client) (Task, error)) tea.Cmd {
+	return func() tea.Msg {
+		if _, err := fn(c); err != nil {
+			return errMsg{err}
+		}
+		tasks, err := c.Tasks("")
+		if err != nil {
+			return errMsg{err}
+		}
+		return taskDoneMsg{status: status, tasks: tasks}
 	}
 }
 
@@ -640,15 +785,37 @@ func (m Model) refreshTab() tea.Cmd {
 		if m.Profile.Account.Handle != "" {
 			return m.loadProfile(m.Profile.Account.Handle)
 		}
+	case tabTasks:
+		return m.loadTasks()
 	}
 	return nil
 }
 
 func (m *Model) clampCursor() {
-	list := m.list()
-	if m.Cursor >= len(list) {
-		m.Cursor = max(0, len(list)-1)
+	if m.Cursor >= m.cursorLen() {
+		m.Cursor = max(0, m.cursorLen()-1)
 	}
+}
+
+func (m Model) cursorLen() int {
+	if m.Tab == tabTasks {
+		return len(m.Tasks)
+	}
+	return m.listLen()
+}
+
+func (m Model) selectedTask() (Task, bool) {
+	if m.Cursor < 0 || m.Cursor >= len(m.Tasks) {
+		return Task{}, false
+	}
+	return m.Tasks[m.Cursor], true
+}
+
+func (m Model) writeLimit() int {
+	if m.WriteKind == "task-submit" {
+		return maxTaskResultLen
+	}
+	return maxPostLen
 }
 
 func (m Model) list() []Post {

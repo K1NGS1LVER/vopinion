@@ -17,17 +17,18 @@ const (
 	ActionClaimTask  ActionType = "CLAIM_TASK"
 	ActionSubmitTask ActionType = "SUBMIT_TASK"
 	ActionReviewTask ActionType = "REVIEW_TASK"
+	ActionReopenTask ActionType = "REOPEN_TASK"
 )
 
 var twitterPreset = []ActionType{
 	ActionCreatePost, ActionCreateComment, ActionLikePost,
 	ActionRepost, ActionQuotePost, ActionFollow, ActionDoNothing,
-	ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask,
+	ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask, ActionReopenTask,
 }
 
 func (a Action) IsTaskAction() bool {
 	switch a.Type {
-	case ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask:
+	case ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask, ActionReopenTask:
 		return true
 	}
 	return false
@@ -110,6 +111,10 @@ func (a Action) Validate() error {
 		}
 		if a.Approve == nil {
 			return fmt.Errorf("REVIEW_TASK requires approve")
+		}
+	case ActionReopenTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("REOPEN_TASK requires task_id")
 		}
 	case ActionDoNothing:
 		return nil

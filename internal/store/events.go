@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"database/sql"
+	"time"
+)
 
 type Event struct {
 	ID          int64
@@ -40,6 +43,38 @@ func (s *Store) EventsByKind(kind string, limit int) ([]Event, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) EventsAfter(kind string, afterID int64, limit int) ([]Event, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT id, tick, kind, payload_json, created_at
+		FROM events WHERE kind = ? AND id > ? ORDER BY id ASC LIMIT ?`, kind, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Event, 0, limit)
+	for rows.Next() {
+		var (
+			e  Event
+			ts int64
+		)
+		if err := rows.Scan(&e.ID, &e.Tick, &e.Kind, &e.PayloadJSON, &ts); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = time.Unix(ts, 0)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MaxEventID(kind string) (int64, error) {
+	var id sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(id) FROM events WHERE kind = ?`, kind).Scan(&id)
+	return id.Int64, err
 }
 
 func (s *Store) CountEvents(kind string) (int, error) {

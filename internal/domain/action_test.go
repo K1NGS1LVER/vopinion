@@ -63,8 +63,8 @@ func TestDecisionValidate(t *testing.T) {
 
 func TestTwitterPresetIsCopy(t *testing.T) {
 	preset := TwitterPreset()
-	if len(preset) != 11 {
-		t.Fatalf("preset len = %d, want 11", len(preset))
+	if len(preset) != 12 {
+		t.Fatalf("preset len = %d, want 12", len(preset))
 	}
 	preset[0] = "MUTATED"
 	if TwitterPreset()[0] == "MUTATED" {

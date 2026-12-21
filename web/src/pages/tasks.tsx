@@ -58,6 +58,7 @@ function TaskCard({
   const canClaim = task.status === 'open' && !!actorId
   const canSubmit = task.status === 'claimed' && !!actorId && task.assignee_id === actorId
   const canReview = task.status === 'submitted' && !!actorId && task.creator_id === actorId
+  const canReopen = task.status === 'rejected' && !!actorId && task.creator_id === actorId
 
   return (
     <li className="border-b border-rule px-4 py-3.5">
@@ -150,6 +151,13 @@ function TaskCard({
           </div>
         </div>
       ) : null}
+      {canReopen ? (
+        <div className="mt-2">
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => act('reopen')}>
+            Reopen
+          </Button>
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="mt-1.5 text-sm text-destructive">
           {error}
@@ -171,8 +179,17 @@ export function TasksPage() {
   const { reload } = tasks
 
   useEffect(() => {
-    const timer = window.setInterval(() => reload(), 5000)
-    return () => window.clearInterval(timer)
+    if (typeof EventSource === 'undefined') {
+      const timer = window.setInterval(() => reload(), 5000)
+      return () => window.clearInterval(timer)
+    }
+    const source = new EventSource('/api/tasks/events')
+    const onChange = () => reload()
+    source.addEventListener('task', onChange)
+    return () => {
+      source.removeEventListener('task', onChange)
+      source.close()
+    }
   }, [reload])
 
   async function submit(event: FormEvent) {

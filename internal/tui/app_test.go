@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -394,6 +395,107 @@ func TestSimView(t *testing.T) {
 	}
 	if m.Sim.Tick != 17 {
 		t.Fatalf("fixture changed: %+v", m.Sim)
+	}
+}
+
+func sampleTask(id, title, status, creator, assignee string) Task {
+	return Task{
+		ID:             id,
+		Title:          title,
+		Body:           "details for " + title,
+		Status:         status,
+		CreatorHandle:  creator,
+		AssigneeHandle: assignee,
+		UpdatedAt:      time.Now().Add(-5 * time.Minute),
+	}
+}
+
+func TestTasksViewAndActions(t *testing.T) {
+	var calls []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"count":2,"tasks":[
+				{"id":"t_open","title":"open job","body":"details","status":"open","creator_handle":"mayachen","updated_at":"2026-12-20T10:00:00Z"},
+				{"id":"t_mine","title":"my job","body":"details","status":"claimed","creator_handle":"mayachen","assignee_handle":"dan","updated_at":"2026-12-20T10:00:00Z"}
+			]}`))
+			return
+		}
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"id":"t_open","status":"claimed"}`))
+	})
+	mux.HandleFunc("/api/tasks/t_open/claim", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "claim")
+		_, _ = w.Write([]byte(`{"id":"t_open","status":"claimed"}`))
+	})
+	mux.HandleFunc("/api/tasks/t_mine/submit", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "submit")
+		_, _ = w.Write([]byte(`{"id":"t_mine","status":"submitted"}`))
+	})
+	mux.HandleFunc("/api/tasks/t_mine/review", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "review")
+		_, _ = w.Write([]byte(`{"id":"t_mine","status":"done"}`))
+	})
+	m := sampleModel()
+	m.Client = fakeAPI(t, mux)
+	m = press(t, m, "6")
+	if m.Tab != tabTasks {
+		t.Fatalf("6 should open Tasks, got %d", m.Tab)
+	}
+	updated, cmd := m.Update(m.loadTasks()())
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatal("unexpected command after tasks load")
+	}
+	out := stripANSI(m.render())
+	for _, want := range []string{"Tasks", "open job", "OPEN", "my job", "CLAIMED", "@mayachen", "→ @dan"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("tasks view missing %q:\n%s", want, out)
+		}
+	}
+
+	updated, cmd = m.Update(key("c"))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("c on an open task should issue a claim command")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(Model)
+	if len(calls) == 0 || calls[0] != "claim" {
+		t.Fatalf("claim calls = %v", calls)
+	}
+
+	m = press(t, m, "j", "s")
+	if !m.Writing || m.WriteKind != "task-submit" || m.WriteTo != "t_mine" {
+		t.Fatalf("submit composer = %+v", m)
+	}
+	m = press(t, m, "d", "o", "n", "e")
+	updated, cmd = m.Update(key("enter"))
+	m = updated.(Model)
+	if m.Writing {
+		t.Fatal("enter should close the submit composer")
+	}
+	if cmd == nil {
+		t.Fatal("submit should issue a command")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(Model)
+	if !strings.Contains(strings.Join(calls, "|"), "submit") {
+		t.Fatalf("submit calls = %v", calls)
+	}
+}
+
+func TestProfileViewShowsTaskStats(t *testing.T) {
+	m := sampleModel()
+	m = press(t, m, "4")
+	var prof Profile
+	prof.Account = Account{Handle: "mayachen", DisplayName: "Maya Chen", Kind: "agent"}
+	prof.Stats.Posts = 1
+	prof.Stats.TasksDone = 2
+	updated, _ := m.Update(profileMsg(prof))
+	m = updated.(Model)
+	if out := stripANSI(m.render()); !strings.Contains(out, "2 tasks done") {
+		t.Fatalf("profile task stats missing:\n%s", out)
 	}
 }
 

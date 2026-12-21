@@ -3,6 +3,7 @@ package taskflow
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -114,6 +115,7 @@ func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (d
 	if err != nil {
 		return domain.TaskView{}, "", fmt.Errorf("taskflow: load task: %w", err)
 	}
+	s.recordEvent(saved)
 	return saved, postID, nil
 }
 
@@ -132,6 +134,9 @@ func (s *Service) Claim(actor domain.Account, taskID string, now time.Time) (dom
 		return domain.TaskView{}, "", fmt.Errorf("taskflow: claim task: %w", err)
 	}
 	saved, err := s.reload(task.ID)
+	if err == nil {
+		s.recordEvent(saved)
+	}
 	return saved, "", err
 }
 
@@ -161,6 +166,9 @@ func (s *Service) Submit(actor domain.Account, taskID, text string, now time.Tim
 		return domain.TaskView{}, "", err
 	}
 	saved, err := s.reload(task.ID)
+	if err == nil {
+		s.recordEvent(saved)
+	}
 	return saved, replyID, err
 }
 
@@ -199,7 +207,40 @@ func (s *Service) Review(ctx context.Context, actor domain.Account, taskID strin
 	if err != nil {
 		return domain.TaskView{}, "", err
 	}
+	s.recordEvent(saved)
 	s.writeReviewMemory(ctx, saved, verdict, actor, now)
+	return saved, replyID, nil
+}
+
+func (s *Service) Reopen(actor domain.Account, taskID string, now time.Time) (domain.TaskView, string, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if task.CreatorID != actor.ID {
+		return domain.TaskView{}, "", rulef("only the creator can reopen")
+	}
+	if task.Status != domain.TaskRejected {
+		return domain.TaskView{}, "", rulef("task is not rejected")
+	}
+	task.Status = domain.TaskClaimed
+	if task.AssigneeID == "" {
+		task.Status = domain.TaskOpen
+	}
+	task.Result = ""
+	task.UpdatedAt = now
+	if err := s.Store.UpdateTask(task.Task); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: reopen task: %w", err)
+	}
+	replyID, err := s.replyPost(actor, task.PostID, "Reopened: "+task.Title, now)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	saved, err := s.reload(task.ID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	s.recordEvent(saved)
 	return saved, replyID, nil
 }
 
@@ -304,6 +345,18 @@ func (s *Service) writeReviewMemory(ctx context.Context, task domain.TaskView, v
 		}
 	}
 	_ = s.Store.CreateMemory(m)
+}
+
+func (s *Service) recordEvent(task domain.TaskView) {
+	payload, err := json.Marshal(struct {
+		ID        string    `json:"id"`
+		Status    string    `json:"status"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}{ID: task.ID, Status: string(task.Status), UpdatedAt: task.UpdatedAt})
+	if err != nil {
+		return
+	}
+	_ = s.Store.AppendEvent(task.Tick, "task", string(payload))
 }
 
 func clampText(s string, n int) string {

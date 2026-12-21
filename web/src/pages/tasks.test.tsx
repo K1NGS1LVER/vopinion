@@ -156,6 +156,32 @@ describe('TasksPage', () => {
     )
   })
 
+  it('reopens a rejected task as its creator', async () => {
+    const user = userEvent.setup()
+    const tasks = [
+      makeTask({
+        id: 't_reopen',
+        creator_id: 'a_dan',
+        creator_handle: 'dan',
+        status: 'rejected',
+        result: 'draft',
+        review_note: 'needs work',
+      }),
+    ]
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks': () => json({ count: tasks.length, tasks }),
+        'POST /api/tasks/t_reopen/reopen': () => json(tasks[0]),
+      }),
+    )
+    renderWithAuth(<TasksPage />)
+    expect(await screen.findByText(/needs work/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reopen' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_reopen/reopen')?.method).toBe('POST'),
+    )
+  })
+
   it('hides task actions when logged out', async () => {
     installFetch(
       withMe(null, {

@@ -111,6 +111,9 @@ func UserPrompt(digest string, memories []Scored, tasks []domain.TaskView, now t
 			if t.Status == domain.TaskSubmitted && t.Result != "" {
 				fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
 			}
+			if len(t.MatchSkills) > 0 {
+				fmt.Fprintf(&b, " matches=%s", strings.Join(t.MatchSkills, ","))
+			}
 			b.WriteString("\n")
 		}
 	}
@@ -130,6 +133,7 @@ Action types:
 - CLAIM_TASK: {"type":"CLAIM_TASK","task_id":"<open task id>"}
 - SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result"}
 - REVIEW_TASK: {"type":"REVIEW_TASK","task_id":"<submitted task id you created>","approve":true,"text":"note"}
+- REOPEN_TASK: {"type":"REOPEN_TASK","task_id":"<rejected task id you created>"}
 - DO_NOTHING: {"type":"DO_NOTHING"}
 
 Rules:

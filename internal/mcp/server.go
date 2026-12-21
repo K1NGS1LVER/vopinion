@@ -104,6 +104,10 @@ type reviewTaskInput struct {
 	Text    string `json:"text,omitempty" jsonschema:"optional review note"`
 }
 
+type reopenTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"rejected task id you created"`
+}
+
 type taskOutput struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -177,6 +181,11 @@ func New(st *store.Store, actor string) *sdk.Server {
 		Name:        "review_task",
 		Description: "Accept or reject a submitted task created by the configured agent. The outcome is posted in the task thread.",
 	}, s.reviewTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "reopen_task",
+		Description: "Reopen a rejected task created by the configured agent so the assignee can submit again.",
+	}, s.reopenTask)
 
 	return srv
 }
@@ -457,6 +466,18 @@ func (s *server) reviewTask(ctx context.Context, _ *sdk.CallToolRequest, in revi
 		message = "accepted task"
 	}
 	return nil, toTaskOutput(view, replyID, message), nil
+}
+
+func (s *server) reopenTask(_ context.Context, _ *sdk.CallToolRequest, in reopenTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, replyID, err := s.flow.Reopen(acct, in.TaskID, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	return nil, toTaskOutput(view, replyID, "reopened task"), nil
 }
 
 func taskToolErr(err error) error {

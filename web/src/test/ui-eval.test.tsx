@@ -24,7 +24,7 @@ const fixtures = {
   'GET /api/accounts/mayachen': () =>
     json({
       account: { ...maya, following: false },
-      stats: { posts: 1, followers: 2, following: 3, reputation: 0 },
+      stats: { posts: 1, followers: 2, following: 3, reputation: 0, tasks_created: 0, tasks_assigned: 0, tasks_done: 0 },
       posts: [rootPost],
     }),
   'GET /api/posts/p_1/thread': () =>

@@ -168,6 +168,15 @@ func (s *Server) reviewTask(w http.ResponseWriter, r *http.Request) {
 	writeTaskResult(w, view, err)
 }
 
+func (s *Server) reopenTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	view, _, err := s.taskFlow().Reopen(actor, chi.URLParam(r, "id"), time.Now())
+	writeTaskResult(w, view, err)
+}
+
 func writeTaskResult(w http.ResponseWriter, view domain.TaskView, err error) {
 	if reason, ok := taskflow.RuleReason(err); ok {
 		status := http.StatusConflict
