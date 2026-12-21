@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -28,13 +27,33 @@ func (s *Store) CreateTask(t domain.Task) error {
 	if t.PostID != "" {
 		postID = t.PostID
 	}
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
 		INSERT INTO tasks (id, creator_id, assignee_id, parent_id, title, body,
 		                   post_id, status, result, review_note, tick, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.CreatorID, assignee, parent, t.Title, t.Body, postID, string(t.Status),
 		t.Result, t.ReviewNote, t.Tick, now.Unix(), t.UpdatedAt.Unix())
-	return err
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(t.BlockedBy))
+	for _, blocker := range t.BlockedBy {
+		if blocker == "" || blocker == t.ID || seen[blocker] {
+			continue
+		}
+		seen[blocker] = true
+		if _, err := tx.Exec(`
+			INSERT INTO task_dependencies (task_id, blocked_by_id, created_at)
+			VALUES (?, ?, ?)`, t.ID, blocker, now.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const taskCols = `t.id, t.creator_id, t.assignee_id, t.parent_id, t.title, t.body, t.post_id,
@@ -69,12 +88,14 @@ func scanTaskView(sc interface{ Scan(...any) error }) (domain.TaskView, error) {
 }
 
 func (s *Store) TaskByID(id string) (domain.TaskView, error) {
-	row := s.db.QueryRow(`SELECT `+taskCols+` `+taskJoin+` WHERE t.id = ?`, id)
-	v, err := scanTaskView(row)
-	if errors.Is(err, sql.ErrNoRows) {
+	tasks, err := s.queryTasks(`SELECT `+taskCols+` `+taskJoin+` WHERE t.id = ?`, id)
+	if err != nil {
+		return domain.TaskView{}, err
+	}
+	if len(tasks) == 0 {
 		return domain.TaskView{}, sql.ErrNoRows
 	}
-	return v, err
+	return tasks[0], nil
 }
 
 func (s *Store) UpdateTask(t domain.Task) error {
@@ -100,6 +121,44 @@ func (s *Store) TaskChildren(parentID string) ([]domain.TaskView, error) {
 		ORDER BY t.created_at ASC, t.rowid ASC LIMIT 100`, parentID)
 }
 
+func (s *Store) TaskBlockers(taskID string) ([]domain.TaskView, error) {
+	return s.queryTasks(`SELECT `+taskCols+`
+		FROM task_dependencies d
+		JOIN tasks t ON t.id = d.blocked_by_id
+		JOIN accounts c ON c.id = t.creator_id
+		LEFT JOIN accounts a ON a.id = t.assignee_id
+		LEFT JOIN tasks pt ON pt.id = t.parent_id
+		WHERE d.task_id = ?
+		ORDER BY d.rowid ASC LIMIT 100`, taskID)
+}
+
+func (s *Store) TaskDependents(taskID string) ([]domain.TaskView, error) {
+	return s.queryTasks(`SELECT `+taskCols+`
+		FROM task_dependencies d
+		JOIN tasks t ON t.id = d.task_id
+		JOIN accounts c ON c.id = t.creator_id
+		LEFT JOIN accounts a ON a.id = t.assignee_id
+		LEFT JOIN tasks pt ON pt.id = t.parent_id
+		WHERE d.blocked_by_id = ?
+		ORDER BY t.created_at ASC, t.rowid ASC LIMIT 100`, taskID)
+}
+
+func (s *Store) TaskDependsOn(taskID, blockerID string) (bool, error) {
+	if taskID == blockerID {
+		return true, nil
+	}
+	var exists int
+	err := s.db.QueryRow(`
+		WITH RECURSIVE chain(id) AS (
+		  SELECT blocked_by_id FROM task_dependencies WHERE task_id = ?
+		  UNION
+		  SELECT d.blocked_by_id FROM task_dependencies d
+		  JOIN chain ON d.task_id = chain.id
+		)
+		SELECT EXISTS(SELECT 1 FROM chain WHERE id = ?)`, taskID, blockerID).Scan(&exists)
+	return exists == 1, err
+}
+
 func (s *Store) ListTasks(status string, limit int) ([]domain.TaskView, error) {
 	if limit <= 0 {
 		limit = 100
@@ -112,20 +171,7 @@ func (s *Store) ListTasks(status string, limit int) ([]domain.TaskView, error) {
 	}
 	query += ` ORDER BY t.created_at DESC, t.rowid DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]domain.TaskView, 0, limit)
-	for rows.Next() {
-		v, err := scanTaskView(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return s.queryTasks(query, args...)
 }
 
 func (s *Store) TaskInbox(accountID string, limit int) ([]domain.TaskView, error) {
@@ -160,6 +206,10 @@ func (s *Store) TaskInbox(accountID string, limit int) ([]domain.TaskView, error
 		open[i].MatchSkills = matchedSkills(skills, open[i].Title+" "+open[i].Body)
 	}
 	sort.SliceStable(open, func(i, j int) bool {
+		bi, bj := open[i].IsBlocked(), open[j].IsBlocked()
+		if bi != bj {
+			return !bi
+		}
 		return len(open[i].MatchSkills) > len(open[j].MatchSkills)
 	})
 
@@ -188,7 +238,46 @@ func (s *Store) queryTasks(query string, args ...any) ([]domain.TaskView, error)
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateBlockedBy(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) hydrateBlockedBy(tasks []domain.TaskView) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	byID := make(map[string]*domain.TaskView, len(tasks))
+	args := make([]any, 0, len(tasks))
+	for i := range tasks {
+		byID[tasks[i].ID] = &tasks[i]
+		args = append(args, tasks[i].ID)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(tasks)), ",")
+	rows, err := s.db.Query(`
+		SELECT d.task_id, d.blocked_by_id
+		FROM task_dependencies d
+		JOIN tasks b ON b.id = d.blocked_by_id
+		WHERE b.status <> 'done' AND d.task_id IN (`+placeholders+`)
+		ORDER BY d.rowid ASC`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID, blockerID string
+		if err := rows.Scan(&taskID, &blockerID); err != nil {
+			return err
+		}
+		if v, ok := byID[taskID]; ok {
+			v.BlockedBy = append(v.BlockedBy, blockerID)
+		}
+	}
+	return rows.Err()
 }
 
 func matchedSkills(skills []string, text string) []string {
@@ -229,25 +318,12 @@ func (s *Store) TaskNotifications(accountID string, limit int) ([]domain.TaskVie
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`SELECT `+taskCols+` `+taskJoin+`
+	return s.queryTasks(`SELECT `+taskCols+` `+taskJoin+`
 		WHERE (t.assignee_id = ? AND t.status = 'claimed')
 		   OR (t.creator_id = ? AND t.status = 'submitted')
 		   OR (t.assignee_id = ? AND t.status IN ('done', 'rejected'))
 		ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?`,
 		accountID, accountID, accountID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]domain.TaskView, 0, limit)
-	for rows.Next() {
-		v, err := scanTaskView(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 func (s *Store) TaskDepth(id string) (int, error) {
@@ -272,14 +348,17 @@ func (s *Store) TaskDepth(id string) (int, error) {
 }
 
 type TaskStats struct {
-	Total     int
-	Open      int
-	Claimed   int
-	Submitted int
-	Done      int
-	Rejected  int
-	MaxDepth  int
-	Orphans   int
+	Total                int
+	Open                 int
+	Claimed              int
+	Submitted            int
+	Done                 int
+	Rejected             int
+	Orphans              int
+	Blocked              int
+	Ready                int
+	DependencyViolations int
+	MaxDepth             int
 }
 
 func (s *Store) TaskStats() (TaskStats, error) {
@@ -294,6 +373,30 @@ func (s *Store) TaskStats() (TaskStats, error) {
 		  (SELECT COUNT(*) FROM tasks WHERE status = 'rejected'),
 		  (SELECT COUNT(*) FROM tasks WHERE status = 'submitted')
 	`).Scan(&st.Total, &st.Open, &st.Claimed, &st.Submitted, &st.Done, &st.Rejected, &st.Orphans)
+	if err != nil {
+		return TaskStats{}, err
+	}
+	err = s.db.QueryRow(`
+		SELECT
+		  (SELECT COUNT(*) FROM tasks t
+		     WHERE t.status IN ('open', 'claimed')
+		       AND EXISTS (
+		         SELECT 1 FROM task_dependencies d
+		         JOIN tasks b ON b.id = d.blocked_by_id
+		         WHERE d.task_id = t.id AND b.status <> 'done')),
+		  (SELECT COUNT(*) FROM tasks t
+		     WHERE t.status = 'open'
+		       AND NOT EXISTS (
+		         SELECT 1 FROM task_dependencies d
+		         JOIN tasks b ON b.id = d.blocked_by_id
+		         WHERE d.task_id = t.id AND b.status <> 'done')),
+		  (SELECT COUNT(*) FROM tasks t
+		     WHERE t.status IN ('submitted', 'done')
+		       AND EXISTS (
+		         SELECT 1 FROM task_dependencies d
+		         JOIN tasks b ON b.id = d.blocked_by_id
+		         WHERE d.task_id = t.id AND b.status <> 'done'))
+	`).Scan(&st.Blocked, &st.Ready, &st.DependencyViolations)
 	if err != nil {
 		return TaskStats{}, err
 	}

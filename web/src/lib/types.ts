@@ -119,6 +119,8 @@ export interface Task {
   title: string
   body: string
   status: TaskStatus
+  blocked?: boolean
+  blocked_by?: string[]
   result?: string
   review_note?: string
   tick: number
@@ -133,5 +135,9 @@ export interface TasksResponse {
 
 export interface TaskDetail extends Task {
   parent?: Task
+  blockers: Task[]
+  blocking: Task[]
   children: Task[]
+  children_done: number
+  children_total: number
 }

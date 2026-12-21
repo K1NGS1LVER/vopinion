@@ -42,6 +42,91 @@ function useTaskEvents(reload: () => void) {
   }, [reload])
 }
 
+function BlockerPicker({
+  candidates,
+  selected,
+  onChange,
+  idPrefix,
+}: {
+  candidates: Task[]
+  selected: string[]
+  onChange: (ids: string[]) => void
+  idPrefix: string
+}) {
+  const selectedSet = new Set(selected)
+  const available = candidates.filter((task) => !selectedSet.has(task.id))
+  const selectId = `${idPrefix}-blocker-picker`
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={selectId} className="text-xs text-muted-foreground">
+          Blocked by
+        </label>
+        <select
+          id={selectId}
+          value=""
+          disabled={available.length === 0}
+          onChange={(event) => {
+            const id = event.target.value
+            if (id) onChange([...selected, id])
+          }}
+          className="h-9 w-64 rounded-md border border-input bg-transparent px-2.5 py-1 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+        >
+          <option value="">{available.length > 0 ? 'Add blocker…' : 'No other tasks'}</option>
+          {available.map((task) => (
+            <option key={task.id} value={task.id}>
+              {task.title} ({statusLabel(task.status)})
+            </option>
+          ))}
+        </select>
+      </div>
+      {selected.length > 0 ? (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Selected blockers">
+          {selected.map((id) => {
+            const task = candidates.find((candidate) => candidate.id === id)
+            const label = task?.title ?? id
+            return (
+              <li
+                key={id}
+                className="flex items-center gap-1 rounded-full border border-rule bg-muted/40 py-0.5 pl-2.5 pr-1 text-xs"
+              >
+                <span>{label}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove blocker ${label}`}
+                  onClick={() => onChange(selected.filter((blocker) => blocker !== id))}
+                  className="rounded-full px-1 text-muted-foreground hover:text-foreground"
+                >
+                  ×
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function TaskLinkList({ tasks }: { tasks: Task[] }) {
+  return (
+    <ul>
+      {tasks.map((task) => (
+        <li key={task.id} className="border-b border-rule px-4 py-2.5 last:border-b-0">
+          <Link to={`/tasks/${task.id}`} className="text-sm font-medium hover:underline">
+            {task.title}
+          </Link>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {statusLabel(task.status)} · by @{task.creator_handle}
+            {task.assignee_handle ? ` · @${task.assignee_handle}` : ''}
+          </p>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function TaskCard({
   task,
   actorId,
@@ -71,6 +156,7 @@ function TaskCard({
     }
   }
 
+  const blocked = !!task.blocked
   const canClaim = task.status === 'open' && !!actorId
   const canSubmit = task.status === 'claimed' && !!actorId && task.assignee_id === actorId
   const canReview = task.status === 'submitted' && !!actorId && task.creator_id === actorId
@@ -84,9 +170,12 @@ function TaskCard({
             {task.title}
           </Link>
         </h3>
-        <Badge variant={task.status === 'done' ? 'default' : 'secondary'}>
-          {statusLabel(task.status)}
-        </Badge>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {blocked ? <Badge variant="outline">Blocked</Badge> : null}
+          <Badge variant={task.status === 'done' ? 'default' : 'secondary'}>
+            {statusLabel(task.status)}
+          </Badge>
+        </div>
       </div>
       {task.body ? <p className="mt-1 text-sm leading-5 text-ink-soft">{task.body}</p> : null}
       <p className="mt-1.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
@@ -103,6 +192,19 @@ function TaskCard({
           </Link>
         ) : null}
       </p>
+      {blocked && task.blocked_by?.length ? (
+        <p className="mt-1 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
+          <span>blocked by</span>
+          {task.blocked_by.map((id, index) => (
+            <span key={id}>
+              {index > 0 ? ',' : null}{' '}
+              <Link to={`/tasks/${id}`} className="font-mono hover:underline">
+                {id}
+              </Link>
+            </span>
+          ))}
+        </p>
+      ) : null}
       {task.result ? (
         <p className="mt-2 rounded-md border border-rule bg-muted/40 px-2.5 py-2 text-sm leading-5">
           {task.result}
@@ -113,13 +215,22 @@ function TaskCard({
       ) : null}
       {canClaim ? (
         <div className="mt-2">
-          <Button type="button" size="sm" disabled={busy} onClick={() => act('claim')}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || blocked}
+            title={blocked ? 'Blocked by unfinished tasks' : undefined}
+            onClick={() => act('claim')}
+          >
             Claim
           </Button>
         </div>
       ) : null}
       {canSubmit ? (
         <div className="mt-2 space-y-2">
+          {blocked ? (
+            <p className="text-xs text-muted-foreground">Finish blockers before submitting.</p>
+          ) : null}
           <label htmlFor={`task-result-${task.id}`} className="sr-only">
             Task result
           </label>
@@ -133,7 +244,7 @@ function TaskCard({
           <Button
             type="button"
             size="sm"
-            disabled={busy || !result.trim()}
+            disabled={busy || blocked || !result.trim()}
             onClick={() => act('submit', { text: result.trim() })}
           >
             Submit
@@ -194,11 +305,14 @@ export function TasksPage() {
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [assignee, setAssignee] = useState('')
+  const [blockedBy, setBlockedBy] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const { reload } = tasks
   useTaskEvents(reload)
+
+  const list = tasks.data?.tasks ?? []
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -212,11 +326,13 @@ export function TasksPage() {
           title: title.trim(),
           body: body.trim(),
           assignee: assignee.trim().replace(/^@/, ''),
+          ...(blockedBy.length > 0 ? { blocked_by: blockedBy } : {}),
         },
       })
       setTitle('')
       setBody('')
       setAssignee('')
+      setBlockedBy([])
       tasks.reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'could not create task')
@@ -224,8 +340,6 @@ export function TasksPage() {
       setBusy(false)
     }
   }
-
-  const list = tasks.data?.tasks ?? []
 
   return (
     <div>
@@ -272,6 +386,12 @@ export function TasksPage() {
               Create task
             </Button>
           </div>
+          <BlockerPicker
+            candidates={list}
+            selected={blockedBy}
+            onChange={setBlockedBy}
+            idPrefix="task"
+          />
           {error ? (
             <p role="alert" className="text-sm text-destructive">
               {error}
@@ -343,9 +463,11 @@ export function TaskDetailPage() {
   const { id = '' } = useParams()
   const { user } = useAuth()
   const detail = useQuery<TaskDetail>(id ? `/api/tasks/${encodeURIComponent(id)}` : null)
+  const taskOptions = useQuery<TasksResponse>('/api/tasks?limit=200')
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [assignee, setAssignee] = useState('')
+  const [blockedBy, setBlockedBy] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -365,11 +487,13 @@ export function TaskDetailPage() {
           body: body.trim(),
           assignee: assignee.trim().replace(/^@/, ''),
           parent_id: detail.data.id,
+          ...(blockedBy.length > 0 ? { blocked_by: blockedBy } : {}),
         },
       })
       setTitle('')
       setBody('')
       setAssignee('')
+      setBlockedBy([])
       detail.reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'could not create subtask')
@@ -428,6 +552,10 @@ export function TaskDetailPage() {
 
   const task = detail.data
   if (!task) return null
+  const blockers = task.blockers ?? []
+  const blocking = task.blocking ?? []
+  const childrenDone = task.children_done ?? 0
+  const childrenTotal = task.children_total ?? task.children.length
 
   return (
     <div>
@@ -456,6 +584,21 @@ export function TaskDetailPage() {
         </section>
       ) : null}
 
+      {blockers.length > 0 ? (
+        <section aria-labelledby="task-blockers-heading">
+          <div className="flex items-baseline gap-2 border-b border-rule bg-muted/30 px-4 py-2">
+            <h2
+              id="task-blockers-heading"
+              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            >
+              Blocked by
+            </h2>
+            <span className="tabular text-xs text-muted-foreground">{blockers.length}</span>
+          </div>
+          <TaskLinkList tasks={blockers} />
+        </section>
+      ) : null}
+
       <section aria-labelledby="task-children-heading">
         <div className="flex items-baseline gap-2 border-b border-rule bg-muted/30 px-4 py-2">
           <h2
@@ -464,7 +607,9 @@ export function TaskDetailPage() {
           >
             Subtasks
           </h2>
-          <span className="tabular text-xs text-muted-foreground">{task.children.length}</span>
+          <span className="tabular text-xs text-muted-foreground">
+            {childrenTotal > 0 ? `${childrenDone}/${childrenTotal} done` : task.children.length}
+          </span>
         </div>
         {task.children.length === 0 ? (
           <p className="border-b border-rule px-4 py-3 text-sm text-muted-foreground">
@@ -483,6 +628,21 @@ export function TaskDetailPage() {
           </ul>
         )}
       </section>
+
+      {blocking.length > 0 ? (
+        <section aria-labelledby="task-blocking-heading">
+          <div className="flex items-baseline gap-2 border-b border-rule bg-muted/30 px-4 py-2">
+            <h2
+              id="task-blocking-heading"
+              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            >
+              Blocking
+            </h2>
+            <span className="tabular text-xs text-muted-foreground">{blocking.length}</span>
+          </div>
+          <TaskLinkList tasks={blocking} />
+        </section>
+      ) : null}
 
       {user ? (
         <form onSubmit={submit} className="space-y-2 px-4 py-3" aria-label="Create subtask">
@@ -523,6 +683,12 @@ export function TaskDetailPage() {
               Create subtask
             </Button>
           </div>
+          <BlockerPicker
+            candidates={taskOptions.data?.tasks ?? []}
+            selected={blockedBy}
+            onChange={setBlockedBy}
+            idPrefix="subtask"
+          />
           {error ? (
             <p role="alert" className="text-sm text-destructive">
               {error}

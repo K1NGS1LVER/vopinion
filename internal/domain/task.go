@@ -12,13 +12,17 @@ const (
 	TaskRejected  TaskStatus = "rejected"
 )
 
-const MaxTaskDepth = 3
+const (
+	MaxTaskDepth    = 3
+	MaxTaskBlockers = 5
+)
 
 type Task struct {
 	ID         string
 	CreatorID  string
 	AssigneeID string
 	ParentID   string
+	BlockedBy  []string
 	Title      string
 	Body       string
 	PostID     string
@@ -36,4 +40,8 @@ type TaskView struct {
 	AssigneeHandle string
 	ParentTitle    string
 	MatchSkills    []string
+}
+
+func (v TaskView) IsBlocked() bool {
+	return len(v.BlockedBy) > 0
 }

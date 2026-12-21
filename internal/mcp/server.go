@@ -93,10 +93,11 @@ type taskDetailOutput struct {
 }
 
 type assignTaskInput struct {
-	Title        string `json:"title" jsonschema:"task title"`
-	Text         string `json:"text,omitempty" jsonschema:"optional task details"`
-	Assignee     string `json:"assignee,omitempty" jsonschema:"assignee handle without @; omit for an open task"`
-	ParentTaskID string `json:"parent_task_id,omitempty" jsonschema:"optional parent task id for delegation"`
+	Title        string   `json:"title" jsonschema:"task title"`
+	Text         string   `json:"text,omitempty" jsonschema:"optional task details"`
+	Assignee     string   `json:"assignee,omitempty" jsonschema:"assignee handle without @; omit for an open task"`
+	ParentTaskID string   `json:"parent_task_id,omitempty" jsonschema:"optional parent task id for delegation"`
+	BlockedBy    []string `json:"blocked_by,omitempty" jsonschema:"optional task ids that must be done before this task can be claimed or submitted"`
 }
 
 type claimTaskInput struct {
@@ -119,13 +120,15 @@ type reopenTaskInput struct {
 }
 
 type taskOutput struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Creator  string `json:"creator"`
-	Assignee string `json:"assignee,omitempty"`
-	PostID   string `json:"post_id,omitempty"`
-	Message  string `json:"message"`
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Status    string   `json:"status"`
+	Creator   string   `json:"creator"`
+	Assignee  string   `json:"assignee,omitempty"`
+	Blocked   bool     `json:"blocked"`
+	BlockedBy []string `json:"blocked_by,omitempty"`
+	PostID    string   `json:"post_id,omitempty"`
+	Message   string   `json:"message"`
 }
 
 func New(st *store.Store, actor string) *sdk.Server {
@@ -441,7 +444,15 @@ func (s *server) getTask(_ context.Context, _ *sdk.CallToolRequest, in getTaskIn
 	if err != nil {
 		return nil, taskDetailOutput{}, err
 	}
-	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children)}, nil
+	blockers, err := s.st.TaskBlockers(task.ID)
+	if err != nil {
+		return nil, taskDetailOutput{}, err
+	}
+	blocking, err := s.st.TaskDependents(task.ID)
+	if err != nil {
+		return nil, taskDetailOutput{}, err
+	}
+	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children, blockers, blocking)}, nil
 }
 
 func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assignTaskInput) (*sdk.CallToolResult, taskOutput, error) {
@@ -450,10 +461,11 @@ func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assign
 		return nil, taskOutput{}, err
 	}
 	view, postID, err := s.flow.Assign(acct, taskflow.AssignInput{
-		Title:    in.Title,
-		Body:     in.Text,
-		Assignee: in.Assignee,
-		ParentID: in.ParentTaskID,
+		Title:     in.Title,
+		Body:      in.Text,
+		Assignee:  in.Assignee,
+		ParentID:  in.ParentTaskID,
+		BlockedBy: in.BlockedBy,
 	}, time.Now())
 	if err != nil {
 		return nil, taskOutput{}, taskToolErr(err)
@@ -529,13 +541,15 @@ func taskToolErr(err error) error {
 
 func toTaskOutput(v domain.TaskView, postID, message string) taskOutput {
 	return taskOutput{
-		ID:       v.ID,
-		Title:    v.Title,
-		Status:   string(v.Status),
-		Creator:  v.CreatorHandle,
-		Assignee: v.AssigneeHandle,
-		PostID:   postID,
-		Message:  message,
+		ID:        v.ID,
+		Title:     v.Title,
+		Status:    string(v.Status),
+		Creator:   v.CreatorHandle,
+		Assignee:  v.AssigneeHandle,
+		Blocked:   v.IsBlocked(),
+		BlockedBy: v.BlockedBy,
+		PostID:    postID,
+		Message:   message,
 	}
 }
 
@@ -548,6 +562,9 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 		}
 		if t.ParentID != "" {
 			fmt.Fprintf(&b, " parent=%s", t.ParentID)
+		}
+		if t.IsBlocked() {
+			fmt.Fprintf(&b, " blocked_by=%s", strings.Join(t.BlockedBy, ","))
 		}
 		if t.PostID != "" {
 			fmt.Fprintf(&b, " post=%s", t.PostID)
@@ -563,7 +580,7 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 	return b.String()
 }
 
-func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children []domain.TaskView) string {
+func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, blockers, blocking []domain.TaskView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[%s] %q status=%s by @%s", t.ID, t.Title, t.Status, t.CreatorHandle)
 	if t.AssigneeHandle != "" {
@@ -571,6 +588,9 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children []dom
 	}
 	if t.ParentID != "" {
 		fmt.Fprintf(&b, " parent=%s", t.ParentID)
+	}
+	if t.IsBlocked() {
+		fmt.Fprintf(&b, " blocked_by=%s", strings.Join(t.BlockedBy, ","))
 	}
 	if t.PostID != "" {
 		fmt.Fprintf(&b, " post=%s", t.PostID)
@@ -589,8 +609,22 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children []dom
 		b.WriteString("parent:\n")
 		b.WriteString(renderTaskDigest([]domain.TaskView{*parent}))
 	}
+	if len(blockers) > 0 {
+		fmt.Fprintf(&b, "blockers (%d):\n", len(blockers))
+		b.WriteString(renderTaskDigest(blockers))
+	}
+	if len(blocking) > 0 {
+		fmt.Fprintf(&b, "blocking (%d):\n", len(blocking))
+		b.WriteString(renderTaskDigest(blocking))
+	}
 	if len(children) > 0 {
-		fmt.Fprintf(&b, "children (%d):\n", len(children))
+		done := 0
+		for _, child := range children {
+			if child.Status == domain.TaskDone {
+				done++
+			}
+		}
+		fmt.Fprintf(&b, "children (%d/%d done):\n", done, len(children))
 		b.WriteString(renderTaskDigest(children))
 	}
 	return b.String()

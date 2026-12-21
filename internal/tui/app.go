@@ -651,7 +651,7 @@ func (m Model) openTaskThread() (tea.Model, tea.Cmd) {
 
 func (m Model) claimTask() (tea.Model, tea.Cmd) {
 	t, ok := m.selectedTask()
-	if !ok || t.Status != "open" {
+	if !ok || t.Status != "open" || t.Blocked || len(t.BlockedBy) > 0 {
 		return m, nil
 	}
 	id := t.ID
@@ -662,7 +662,7 @@ func (m Model) claimTask() (tea.Model, tea.Cmd) {
 
 func (m Model) startTaskSubmit() (tea.Model, tea.Cmd) {
 	t, ok := m.selectedTask()
-	if !ok || t.Status != "claimed" || t.AssigneeHandle != m.Client.Actor {
+	if !ok || t.Status != "claimed" || t.AssigneeHandle != m.Client.Actor || t.Blocked || len(t.BlockedBy) > 0 {
 		return m, nil
 	}
 	m.Writing = true

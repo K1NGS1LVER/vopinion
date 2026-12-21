@@ -115,6 +115,11 @@ func UserPrompt(digest string, memories []Scored, tasks []domain.TaskView, now t
 			if t.Status == domain.TaskSubmitted && t.Result != "" {
 				fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
 			}
+			if len(t.BlockedBy) > 0 {
+				fmt.Fprintf(&b, " blocked_by=%s", strings.Join(t.BlockedBy, ","))
+			} else if t.Status == domain.TaskOpen || t.Status == domain.TaskClaimed {
+				b.WriteString(" ready")
+			}
 			if len(t.MatchSkills) > 0 {
 				fmt.Fprintf(&b, " matches=%s", strings.Join(t.MatchSkills, ","))
 			}
@@ -133,7 +138,7 @@ Action types:
 - REPOST: {"type":"REPOST","post_id":"<id>"}
 - QUOTE_POST: {"type":"QUOTE_POST","post_id":"<id>","text":"..."}
 - FOLLOW: {"type":"FOLLOW","target_id":"<account id>"}
-- ASSIGN_TASK: {"type":"ASSIGN_TASK","target_id":"<assignee handle, omit for open task>","title":"...","text":"...","task_id":"<optional parent task id>"}
+- ASSIGN_TASK: {"type":"ASSIGN_TASK","target_id":"<assignee handle, omit for open task>","title":"...","text":"...","task_id":"<optional parent task id>","blocked_by":["<optional task ids that must be done first>"]}
 - CLAIM_TASK: {"type":"CLAIM_TASK","task_id":"<open task id>"}
 - SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result"}
 - REVIEW_TASK: {"type":"REVIEW_TASK","task_id":"<submitted task id you created>","approve":true,"text":"note"}
@@ -144,6 +149,7 @@ Rules:
 - Only use post_id and target_id values that appear in the timeline.
 - Never reply to your own posts.
 - Only use task_id values from Tasks. Never assign a task to yourself. At most one task action per turn.
+- Claim or submit only tasks marked ready. If a task shows blocked_by, wait until those tasks are done.
 - Doing nothing is normal. Do not manufacture engagement.
 `)
 	return b.String()

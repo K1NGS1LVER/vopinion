@@ -53,6 +53,8 @@ type Task struct {
 	Title          string    `json:"title"`
 	Body           string    `json:"body"`
 	Status         string    `json:"status"`
+	Blocked        bool      `json:"blocked"`
+	BlockedBy      []string  `json:"blocked_by"`
 	Result         string    `json:"result"`
 	ReviewNote     string    `json:"review_note"`
 	Tick           int64     `json:"tick"`

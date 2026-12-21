@@ -188,3 +188,144 @@ func TestTaskInboxRanksSkillMatches(t *testing.T) {
 		t.Fatalf("third inbox = %s matches=%v, want t_good with no matches", inbox[2].ID, inbox[2].MatchSkills)
 	}
 }
+
+func TestTaskDependenciesAndStats(t *testing.T) {
+	st := openTest(t)
+	if err := Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	now := time.Now()
+	blocker := domain.Task{
+		ID:        "t_blocker",
+		CreatorID: maya.ID,
+		Title:     "gather numbers",
+		Status:    domain.TaskOpen,
+		CreatedAt: now,
+	}
+	if err := st.CreateTask(blocker); err != nil {
+		t.Fatalf("create blocker: %v", err)
+	}
+	dependent := domain.Task{
+		ID:        "t_dep",
+		CreatorID: maya.ID,
+		BlockedBy: []string{blocker.ID, blocker.ID},
+		Title:     "write report",
+		Status:    domain.TaskOpen,
+		CreatedAt: now.Add(time.Second),
+	}
+	if err := st.CreateTask(dependent); err != nil {
+		t.Fatalf("create dependent: %v", err)
+	}
+	got, err := st.TaskByID(dependent.ID)
+	if err != nil {
+		t.Fatalf("by id: %v", err)
+	}
+	if !got.IsBlocked() || len(got.BlockedBy) != 1 || got.BlockedBy[0] != blocker.ID {
+		t.Fatalf("dependent blocked_by = %v", got.BlockedBy)
+	}
+	blockers, err := st.TaskBlockers(dependent.ID)
+	if err != nil {
+		t.Fatalf("blockers: %v", err)
+	}
+	if len(blockers) != 1 || blockers[0].ID != blocker.ID {
+		t.Fatalf("blockers = %+v", blockers)
+	}
+	dependents, err := st.TaskDependents(blocker.ID)
+	if err != nil {
+		t.Fatalf("dependents: %v", err)
+	}
+	if len(dependents) != 1 || dependents[0].ID != dependent.ID {
+		t.Fatalf("dependents = %+v", dependents)
+	}
+	depends, err := st.TaskDependsOn(dependent.ID, blocker.ID)
+	if err != nil || !depends {
+		t.Fatalf("depends = %v err=%v", depends, err)
+	}
+	reverse, err := st.TaskDependsOn(blocker.ID, dependent.ID)
+	if err != nil || reverse {
+		t.Fatalf("reverse depends = %v err=%v", reverse, err)
+	}
+
+	inbox, err := st.TaskInbox(maya.ID, 10)
+	if err != nil {
+		t.Fatalf("inbox: %v", err)
+	}
+	if len(inbox) != 2 || inbox[0].ID != blocker.ID || !inbox[1].IsBlocked() {
+		t.Fatalf("inbox = %+v", inbox)
+	}
+
+	stats, err := st.TaskStats()
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if stats.Blocked != 1 || stats.Ready != 1 || stats.DependencyViolations != 0 {
+		t.Fatalf("stats = %+v", stats)
+	}
+
+	blocker.Status = domain.TaskDone
+	blocker.UpdatedAt = now
+	if err := st.UpdateTask(blocker); err != nil {
+		t.Fatalf("complete blocker: %v", err)
+	}
+	got, err = st.TaskByID(dependent.ID)
+	if err != nil {
+		t.Fatalf("by id after complete: %v", err)
+	}
+	if got.IsBlocked() {
+		t.Fatalf("dependent still blocked by %v", got.BlockedBy)
+	}
+	blockers, err = st.TaskBlockers(dependent.ID)
+	if err != nil {
+		t.Fatalf("blockers after complete: %v", err)
+	}
+	if len(blockers) != 1 || blockers[0].Status != domain.TaskDone {
+		t.Fatalf("blockers after complete = %+v", blockers)
+	}
+	stats, err = st.TaskStats()
+	if err != nil {
+		t.Fatalf("stats after complete: %v", err)
+	}
+	if stats.Blocked != 0 || stats.Ready != 1 || stats.DependencyViolations != 0 {
+		t.Fatalf("stats after complete = %+v", stats)
+	}
+}
+
+func TestTaskStatsCountsDependencyViolations(t *testing.T) {
+	st := openTest(t)
+	if err := Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	now := time.Now()
+	blocker := domain.Task{ID: "t_blocker", CreatorID: maya.ID, Title: "blocker", Status: domain.TaskOpen, CreatedAt: now}
+	if err := st.CreateTask(blocker); err != nil {
+		t.Fatalf("create blocker: %v", err)
+	}
+	dependent := domain.Task{
+		ID:         "t_dep",
+		CreatorID:  maya.ID,
+		AssigneeID: maya.ID,
+		BlockedBy:  []string{blocker.ID},
+		Title:      "dependent",
+		Status:     domain.TaskSubmitted,
+		CreatedAt:  now.Add(time.Second),
+		UpdatedAt:  now.Add(time.Second),
+	}
+	if err := st.CreateTask(dependent); err != nil {
+		t.Fatalf("create dependent: %v", err)
+	}
+	stats, err := st.TaskStats()
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if stats.DependencyViolations != 1 || stats.Blocked != 0 {
+		t.Fatalf("stats = %+v", stats)
+	}
+}

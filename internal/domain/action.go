@@ -1,6 +1,9 @@
 package domain
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 type ActionType string
 
@@ -46,14 +49,15 @@ type MediaIntent struct {
 }
 
 type Action struct {
-	Type     ActionType   `json:"type"`
-	PostID   string       `json:"post_id,omitempty"`
-	TaskID   string       `json:"task_id,omitempty"`
-	TargetID string       `json:"target_id,omitempty"`
-	Title    string       `json:"title,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	Approve  *bool        `json:"approve,omitempty"`
-	Media    *MediaIntent `json:"media,omitempty"`
+	Type      ActionType   `json:"type"`
+	PostID    string       `json:"post_id,omitempty"`
+	TaskID    string       `json:"task_id,omitempty"`
+	TargetID  string       `json:"target_id,omitempty"`
+	Title     string       `json:"title,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	Approve   *bool        `json:"approve,omitempty"`
+	BlockedBy []string     `json:"blocked_by,omitempty"`
+	Media     *MediaIntent `json:"media,omitempty"`
 }
 
 type Decision struct {
@@ -93,6 +97,14 @@ func (a Action) Validate() error {
 	case ActionAssignTask:
 		if a.Title == "" {
 			return fmt.Errorf("ASSIGN_TASK requires title")
+		}
+		if len(a.BlockedBy) > MaxTaskBlockers {
+			return fmt.Errorf("ASSIGN_TASK accepts at most %d blocked_by ids", MaxTaskBlockers)
+		}
+		for _, id := range a.BlockedBy {
+			if strings.TrimSpace(id) == "" {
+				return fmt.Errorf("ASSIGN_TASK blocked_by contains empty task id")
+			}
 		}
 	case ActionClaimTask:
 		if a.TaskID == "" {

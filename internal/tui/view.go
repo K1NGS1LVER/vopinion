@@ -395,6 +395,9 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 		statusStyle = th.fg(th.danger)
 	}
 	head := prefix + " " + th.boldText().Render(t.Title) + " " + statusStyle.Render(strings.ToUpper(t.Status))
+	if t.Blocked || len(t.BlockedBy) > 0 {
+		head += " " + th.fg(th.danger).Render("BLOCKED")
+	}
 	meta := "by @" + t.CreatorHandle
 	if t.AssigneeHandle != "" {
 		meta += " → @" + t.AssigneeHandle
@@ -425,6 +428,9 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 			parent = t.ParentTitle + " (" + t.ParentID + ")"
 		}
 		lines = append(lines, indent+" "+th.mutedStyle().Render("parent: "+parent))
+	}
+	if len(t.BlockedBy) > 0 {
+		lines = append(lines, indent+" "+th.mutedStyle().Render("blocked_by: "+strings.Join(t.BlockedBy, ", ")))
 	}
 	lines = append(lines, "")
 

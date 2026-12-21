@@ -45,11 +45,12 @@ func rulef(format string, args ...any) error {
 }
 
 type AssignInput struct {
-	Title    string
-	Body     string
-	Assignee string
-	ParentID string
-	Tick     int64
+	Title     string
+	Body      string
+	Assignee  string
+	ParentID  string
+	BlockedBy []string
+	Tick      int64
 }
 
 func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (domain.TaskView, string, error) {
@@ -91,15 +92,21 @@ func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (d
 		}
 	}
 
+	taskID := domain.NewID("t")
+	blockedBy, err := s.validateBlockers(taskID, in.BlockedBy)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
 	postID, err := s.announcementPost(actor, title, body, in.Tick, now)
 	if err != nil {
 		return domain.TaskView{}, "", err
 	}
 	task := domain.Task{
-		ID:         domain.NewID("t"),
+		ID:         taskID,
 		CreatorID:  actor.ID,
 		AssigneeID: assigneeID,
 		ParentID:   in.ParentID,
+		BlockedBy:  blockedBy,
 		Title:      title,
 		Body:       body,
 		PostID:     postID,
@@ -127,6 +134,9 @@ func (s *Service) Claim(actor domain.Account, taskID string, now time.Time) (dom
 	if task.Status != domain.TaskOpen || task.AssigneeID != "" {
 		return domain.TaskView{}, "", rulef("task is not open")
 	}
+	if task.IsBlocked() {
+		return domain.TaskView{}, "", rulef("blocked by %s", task.BlockedBy[0])
+	}
 	task.AssigneeID = actor.ID
 	task.Status = domain.TaskClaimed
 	task.UpdatedAt = now
@@ -150,6 +160,9 @@ func (s *Service) Submit(actor domain.Account, taskID, text string, now time.Tim
 	}
 	if task.Status != domain.TaskClaimed {
 		return domain.TaskView{}, "", rulef("task is not claimed")
+	}
+	if task.IsBlocked() {
+		return domain.TaskView{}, "", rulef("blocked by %s", task.BlockedBy[0])
 	}
 	text = clampText(text, 2000)
 	if text == "" {
@@ -242,6 +255,44 @@ func (s *Service) Reopen(actor domain.Account, taskID string, now time.Time) (do
 	}
 	s.recordEvent(saved)
 	return saved, replyID, nil
+}
+
+func (s *Service) validateBlockers(taskID string, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, blocker := range raw {
+		blocker = strings.TrimSpace(blocker)
+		if blocker == "" {
+			return nil, rulef("empty blocker task_id")
+		}
+		if seen[blocker] {
+			continue
+		}
+		seen[blocker] = true
+		if blocker == taskID {
+			return nil, rulef("task cannot be blocked by itself")
+		}
+		if _, err := s.Store.TaskByID(blocker); errors.Is(err, sql.ErrNoRows) {
+			return nil, rulef("unknown task_id %s", blocker)
+		} else if err != nil {
+			return nil, fmt.Errorf("taskflow: load blocker: %w", err)
+		}
+		depends, err := s.Store.TaskDependsOn(blocker, taskID)
+		if err != nil {
+			return nil, fmt.Errorf("taskflow: dependency check: %w", err)
+		}
+		if depends {
+			return nil, rulef("dependency cycle through %s", blocker)
+		}
+		out = append(out, blocker)
+		if len(out) > domain.MaxTaskBlockers {
+			return nil, rulef("too many blockers (max %d)", domain.MaxTaskBlockers)
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) loadTask(taskID string) (domain.TaskView, error) {

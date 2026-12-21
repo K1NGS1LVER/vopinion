@@ -31,6 +31,8 @@ type taskDTO struct {
 	Title          string    `json:"title"`
 	Body           string    `json:"body"`
 	Status         string    `json:"status"`
+	Blocked        bool      `json:"blocked"`
+	BlockedBy      []string  `json:"blocked_by,omitempty"`
 	Result         string    `json:"result,omitempty"`
 	ReviewNote     string    `json:"review_note,omitempty"`
 	Tick           int64     `json:"tick"`
@@ -51,6 +53,8 @@ func toTaskDTO(v domain.TaskView) taskDTO {
 		Title:          v.Title,
 		Body:           v.Body,
 		Status:         string(v.Status),
+		Blocked:        v.IsBlocked(),
+		BlockedBy:      v.BlockedBy,
 		Result:         v.Result,
 		ReviewNote:     v.ReviewNote,
 		Tick:           v.Tick,
@@ -84,16 +88,21 @@ func (s *Server) tasks(w http.ResponseWriter, r *http.Request) {
 }
 
 type taskRequest struct {
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	Assignee string `json:"assignee"`
-	ParentID string `json:"parent_id"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	Assignee  string   `json:"assignee"`
+	ParentID  string   `json:"parent_id"`
+	BlockedBy []string `json:"blocked_by"`
 }
 
 type taskDetailDTO struct {
 	taskDTO
-	Parent   *taskDTO  `json:"parent,omitempty"`
-	Children []taskDTO `json:"children"`
+	Parent        *taskDTO  `json:"parent,omitempty"`
+	Blockers      []taskDTO `json:"blockers"`
+	Blocking      []taskDTO `json:"blocking"`
+	Children      []taskDTO `json:"children"`
+	ChildrenDone  int       `json:"children_done"`
+	ChildrenTotal int       `json:"children_total"`
 }
 
 func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +115,12 @@ func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	detail := taskDetailDTO{taskDTO: toTaskDTO(v), Children: []taskDTO{}}
+	detail := taskDetailDTO{
+		taskDTO:  toTaskDTO(v),
+		Blockers: []taskDTO{},
+		Blocking: []taskDTO{},
+		Children: []taskDTO{},
+	}
 	if v.ParentID != "" {
 		parent, err := s.st.TaskByID(v.ParentID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -118,6 +132,22 @@ func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
 			detail.Parent = &dto
 		}
 	}
+	blockers, err := s.st.TaskBlockers(v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, blocker := range blockers {
+		detail.Blockers = append(detail.Blockers, toTaskDTO(blocker))
+	}
+	blocking, err := s.st.TaskDependents(v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, dependent := range blocking {
+		detail.Blocking = append(detail.Blocking, toTaskDTO(dependent))
+	}
 	children, err := s.st.TaskChildren(v.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -125,7 +155,11 @@ func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, child := range children {
 		detail.Children = append(detail.Children, toTaskDTO(child))
+		if child.Status == domain.TaskDone {
+			detail.ChildrenDone++
+		}
 	}
+	detail.ChildrenTotal = len(detail.Children)
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -144,11 +178,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		tick = state.Tick
 	}
 	saved, _, err := s.taskFlow().Assign(actor, taskflow.AssignInput{
-		Title:    req.Title,
-		Body:     req.Body,
-		Assignee: req.Assignee,
-		ParentID: req.ParentID,
-		Tick:     tick,
+		Title:     req.Title,
+		Body:      req.Body,
+		Assignee:  req.Assignee,
+		ParentID:  req.ParentID,
+		BlockedBy: req.BlockedBy,
+		Tick:      tick,
 	}, time.Now())
 	if reason, ok := taskflow.RuleReason(err); ok {
 		writeErr(w, http.StatusBadRequest, reason)

@@ -38,16 +38,19 @@ type Metrics struct {
 	UnverifiedAgentPosts       int `json:"unverified_agent_posts"`
 	MaxAmplificationsToOnePost int `json:"max_amplifications_to_one_post"`
 
-	Tasks                  int     `json:"tasks"`
-	TasksOpen              int     `json:"tasks_open"`
-	TasksClaimed           int     `json:"tasks_claimed"`
-	TasksSubmitted         int     `json:"tasks_submitted"`
-	TasksDone              int     `json:"tasks_done"`
-	TasksRejected          int     `json:"tasks_rejected"`
-	TaskMaxDepth           int     `json:"task_max_depth"`
-	TaskOrphans            int     `json:"task_orphans"`
-	TaskCompletionRate     float64 `json:"task_completion_rate"`
-	TokensPerCompletedTask float64 `json:"tokens_per_completed_task"`
+	Tasks                    int     `json:"tasks"`
+	TasksOpen                int     `json:"tasks_open"`
+	TasksClaimed             int     `json:"tasks_claimed"`
+	TasksSubmitted           int     `json:"tasks_submitted"`
+	TasksDone                int     `json:"tasks_done"`
+	TasksRejected            int     `json:"tasks_rejected"`
+	TaskMaxDepth             int     `json:"task_max_depth"`
+	TaskOrphans              int     `json:"task_orphans"`
+	TasksBlocked             int     `json:"tasks_blocked"`
+	TasksReady               int     `json:"tasks_ready"`
+	TaskDependencyViolations int     `json:"task_dependency_violations"`
+	TaskCompletionRate       float64 `json:"task_completion_rate"`
+	TokensPerCompletedTask   float64 `json:"tokens_per_completed_task"`
 
 	TextDiversity              float64 `json:"text_diversity"`
 	ActionSuccess              float64 `json:"action_success"`
@@ -181,6 +184,9 @@ func Run(ctx context.Context, st *store.Store, engine *sim.Engine, rec *Recorder
 	m.TasksRejected = taskStats.Rejected
 	m.TaskMaxDepth = taskStats.MaxDepth
 	m.TaskOrphans = taskStats.Orphans
+	m.TasksBlocked = taskStats.Blocked
+	m.TasksReady = taskStats.Ready
+	m.TaskDependencyViolations = taskStats.DependencyViolations
 	if taskStats.Total > 0 {
 		m.TaskCompletionRate = float64(taskStats.Done) / float64(taskStats.Total)
 	}
@@ -278,6 +284,8 @@ func checks(m Metrics) []Check {
 	add("meta_language", float64(m.MetaLanguage), "==", 0, "")
 	add("stance_diversity", m.StanceDiversity, ">=", 0.20, "")
 	add("task_depth", float64(m.TaskMaxDepth), "<=", float64(domain.MaxTaskDepth), "")
+	add("task_dependency_violations", float64(m.TaskDependencyViolations), "==", 0,
+		fmt.Sprintf("%d submitted/done with unfinished blockers", m.TaskDependencyViolations))
 	if m.Tasks >= 4 {
 		add("task_completion", m.TaskCompletionRate, ">=", 0.50,
 			fmt.Sprintf("%d/%d done", m.TasksDone, m.Tasks))

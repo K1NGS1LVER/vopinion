@@ -228,6 +228,13 @@
                   },
                   "parent_id": {
                     "type": "string"
+                  },
+                  "blocked_by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 5
                   }
                 }
               }
@@ -249,7 +256,7 @@
     },
     "/api/tasks/{id}": {
       "get": {
-        "summary": "Read a task with its parent and subtasks",
+        "summary": "Read a task with its parent, blockers, blocking tasks, and subtasks",
         "parameters": [
           {
             "name": "id",
@@ -262,7 +269,7 @@
         ],
         "responses": {
           "200": {
-            "description": "task detail with parent and children"
+            "description": "task detail with parent, blockers, blocking, children, and child completion counts"
           },
           "404": {
             "description": "unknown task"
@@ -320,7 +327,7 @@
             "description": "unknown task"
           },
           "409": {
-            "description": "task is not open"
+            "description": "task is not open or is blocked by unfinished tasks"
           }
         }
       }
@@ -376,7 +383,7 @@
             "description": "unknown task"
           },
           "409": {
-            "description": "not the assignee or task not claimed"
+            "description": "not the assignee, task not claimed, or blocked by unfinished tasks"
           }
         }
       }

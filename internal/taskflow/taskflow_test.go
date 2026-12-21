@@ -2,11 +2,13 @@ package taskflow_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"vopinion/internal/domain"
 	"vopinion/internal/store"
 	"vopinion/internal/taskflow"
 )
@@ -150,5 +152,109 @@ func TestSubtaskParentContext(t *testing.T) {
 		t.Fatal("unknown parent should fail")
 	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "unknown task_id t_missing" {
 		t.Fatalf("unknown parent err = %v", err)
+	}
+}
+
+func TestTaskDependenciesBlockAndUnblock(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "taskflow.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	flow := taskflow.New(st, nil)
+	now := time.Now()
+
+	blocker, _, err := flow.Assign(dan, taskflow.AssignInput{Title: "gather numbers"}, now)
+	if err != nil {
+		t.Fatalf("assign blocker: %v", err)
+	}
+	dependent, _, err := flow.Assign(dan, taskflow.AssignInput{
+		Title:     "write report",
+		BlockedBy: []string{blocker.ID, blocker.ID},
+	}, now)
+	if err != nil {
+		t.Fatalf("assign dependent: %v", err)
+	}
+	if !dependent.IsBlocked() || len(dependent.BlockedBy) != 1 || dependent.BlockedBy[0] != blocker.ID {
+		t.Fatalf("dependent blocked_by = %v", dependent.BlockedBy)
+	}
+	if _, _, err := flow.Claim(maya, dependent.ID, now); err == nil {
+		t.Fatal("blocked task should not be claimable")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "blocked by "+blocker.ID {
+		t.Fatalf("claim blocked err = %v", err)
+	}
+
+	assigned, _, err := flow.Assign(dan, taskflow.AssignInput{
+		Title:     "assigned report",
+		Assignee:  "mayachen",
+		BlockedBy: []string{blocker.ID},
+	}, now)
+	if err != nil {
+		t.Fatalf("assign blocked task: %v", err)
+	}
+	if _, _, err := flow.Submit(maya, assigned.ID, "draft", now); err == nil {
+		t.Fatal("blocked assigned task should not be submittable")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "blocked by "+blocker.ID {
+		t.Fatalf("submit blocked err = %v", err)
+	}
+
+	if _, _, err := flow.Claim(maya, blocker.ID, now); err != nil {
+		t.Fatalf("claim blocker: %v", err)
+	}
+	if _, _, err := flow.Submit(maya, blocker.ID, "numbers collected", now); err != nil {
+		t.Fatalf("submit blocker: %v", err)
+	}
+	if _, _, err := flow.Review(context.Background(), dan, blocker.ID, true, "good", now); err != nil {
+		t.Fatalf("complete blocker: %v", err)
+	}
+
+	unblocked, err := st.TaskByID(dependent.ID)
+	if err != nil {
+		t.Fatalf("reload dependent: %v", err)
+	}
+	if unblocked.IsBlocked() {
+		t.Fatalf("dependent still blocked by %v", unblocked.BlockedBy)
+	}
+	if _, _, err := flow.Claim(maya, dependent.ID, now); err != nil {
+		t.Fatalf("claim unblocked task: %v", err)
+	}
+	if _, _, err := flow.Submit(maya, assigned.ID, "draft", now); err != nil {
+		t.Fatalf("submit unblocked assigned task: %v", err)
+	}
+
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "ghost", BlockedBy: []string{"t_missing"}}, now); err == nil {
+		t.Fatal("unknown blocker should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "unknown task_id t_missing" {
+		t.Fatalf("unknown blocker err = %v", err)
+	}
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "blank", BlockedBy: []string{" "}}, now); err == nil {
+		t.Fatal("empty blocker should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "empty blocker task_id" {
+		t.Fatalf("empty blocker err = %v", err)
+	}
+
+	ids := make([]string, 0, domain.MaxTaskBlockers+1)
+	for i := 0; i <= domain.MaxTaskBlockers; i++ {
+		task, _, err := flow.Assign(dan, taskflow.AssignInput{Title: fmt.Sprintf("prereq %d", i)}, now)
+		if err != nil {
+			t.Fatalf("assign prereq %d: %v", i, err)
+		}
+		ids = append(ids, task.ID)
+	}
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "too many", BlockedBy: ids}, now); err == nil {
+		t.Fatal("too many blockers should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != fmt.Sprintf("too many blockers (max %d)", domain.MaxTaskBlockers) {
+		t.Fatalf("too many blockers err = %v", err)
 	}
 }

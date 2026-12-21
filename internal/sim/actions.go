@@ -264,10 +264,11 @@ func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.A
 
 	case domain.ActionAssignTask:
 		view, postID, err := d.taskFlow().Assign(agent, taskflow.AssignInput{
-			Title:    a.Title,
-			Body:     a.Text,
-			Assignee: a.TargetID,
-			ParentID: a.TaskID,
+			Title:     a.Title,
+			Body:      a.Text,
+			Assignee:  a.TargetID,
+			ParentID:  a.TaskID,
+			BlockedBy: a.BlockedBy,
 		}, now)
 		if reason, ok := taskflow.RuleReason(err); ok {
 			out.Skipped = true

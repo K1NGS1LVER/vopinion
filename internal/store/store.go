@@ -18,6 +18,9 @@ var initSQL string
 //go:embed schema/0002_tasks.sql
 var tasksSQL string
 
+//go:embed schema/0003_task_deps.sql
+var taskDepsSQL string
+
 type Store struct {
 	db *sql.DB
 }
@@ -48,6 +51,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(tasksSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate tasks: %w", err)
+	}
+	if _, err := db.Exec(taskDepsSQL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate task dependencies: %w", err)
 	}
 	return &Store{db: db}, nil
 }

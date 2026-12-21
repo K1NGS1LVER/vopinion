@@ -13,14 +13,16 @@ import (
 type tasksResp struct {
 	Count int `json:"count"`
 	Tasks []struct {
-		ID             string `json:"id"`
-		CreatorHandle  string `json:"creator_handle"`
-		AssigneeHandle string `json:"assignee_handle"`
-		Title          string `json:"title"`
-		Status         string `json:"status"`
-		ParentID       string `json:"parent_id"`
-		ParentTitle    string `json:"parent_title"`
-		PostID         string `json:"post_id"`
+		ID             string   `json:"id"`
+		CreatorHandle  string   `json:"creator_handle"`
+		AssigneeHandle string   `json:"assignee_handle"`
+		Title          string   `json:"title"`
+		Status         string   `json:"status"`
+		Blocked        bool     `json:"blocked"`
+		BlockedBy      []string `json:"blocked_by"`
+		ParentID       string   `json:"parent_id"`
+		ParentTitle    string   `json:"parent_title"`
+		PostID         string   `json:"post_id"`
 	} `json:"tasks"`
 }
 
@@ -167,6 +169,14 @@ func TestTaskDetailWithSubtask(t *testing.T) {
 			ID    string `json:"id"`
 			Title string `json:"title"`
 		} `json:"children"`
+		ChildrenDone  int `json:"children_done"`
+		ChildrenTotal int `json:"children_total"`
+		Blockers      []struct {
+			ID string `json:"id"`
+		} `json:"blockers"`
+		Blocking []struct {
+			ID string `json:"id"`
+		} `json:"blocking"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {
 		t.Fatalf("decode child detail: %v", err)
@@ -198,6 +208,34 @@ func TestTaskDetailWithSubtask(t *testing.T) {
 	if rootDetail.ID != root.ID || rootDetail.Parent != nil || len(rootDetail.Children) != 1 || rootDetail.Children[0].ID != child.ID || rootDetail.Children[0].Title != "add benchmark" {
 		t.Fatalf("root detail = %s", body)
 	}
+	if detail.ChildrenDone != 0 || detail.ChildrenTotal != 0 || len(detail.Blockers) != 0 || len(detail.Blocking) != 0 {
+		t.Fatalf("child detail extras = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+child.ID+"/submit?as=devnull",
+		`{"text":"benchmark shipped"}`)
+	if status != http.StatusOK {
+		t.Fatalf("subtask submit status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+child.ID+"/review?as=mayachen",
+		`{"approve":true,"text":"good"}`)
+	if status != http.StatusOK {
+		t.Fatalf("subtask review status = %d body=%s", status, body)
+	}
+	status, body = fetch(t, srv.URL+"/api/tasks/"+root.ID)
+	if status != http.StatusOK {
+		t.Fatalf("root detail after child done status = %d body=%s", status, body)
+	}
+	var progressed struct {
+		ChildrenDone  int `json:"children_done"`
+		ChildrenTotal int `json:"children_total"`
+	}
+	if err := json.Unmarshal(body, &progressed); err != nil {
+		t.Fatalf("decode progress: %v", err)
+	}
+	if progressed.ChildrenDone != 1 || progressed.ChildrenTotal != 1 {
+		t.Fatalf("root progress = %s", body)
+	}
 
 	status, body = fetch(t, srv.URL+"/api/tasks/t_missing")
 	if status != http.StatusNotFound {
@@ -207,6 +245,173 @@ func TestTaskDetailWithSubtask(t *testing.T) {
 		`{"title":"orphan","parent_id":"t_missing"}`)
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "unknown task_id") {
 		t.Fatalf("unknown parent status = %d body=%s", status, body)
+	}
+}
+
+func TestTaskDependenciesUnblock(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, body := send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"gather numbers","body":"metrics for the report"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create blocker status = %d body=%s", status, body)
+	}
+	var blocker struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &blocker); err != nil {
+		t.Fatalf("decode blocker: %v", err)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"write report","blocked_by":["`+blocker.ID+`"]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create dependent status = %d body=%s", status, body)
+	}
+	var dependent struct {
+		ID        string   `json:"id"`
+		Blocked   bool     `json:"blocked"`
+		BlockedBy []string `json:"blocked_by"`
+	}
+	if err := json.Unmarshal(body, &dependent); err != nil {
+		t.Fatalf("decode dependent: %v", err)
+	}
+	if !dependent.Blocked || len(dependent.BlockedBy) != 1 || dependent.BlockedBy[0] != blocker.ID {
+		t.Fatalf("dependent = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"assigned report","assignee":"devnull","blocked_by":["`+blocker.ID+`"]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create assigned status = %d body=%s", status, body)
+	}
+	var assigned struct {
+		ID      string `json:"id"`
+		Blocked bool   `json:"blocked"`
+	}
+	if err := json.Unmarshal(body, &assigned); err != nil {
+		t.Fatalf("decode assigned: %v", err)
+	}
+	if !assigned.Blocked {
+		t.Fatalf("assigned task should be blocked: %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks?status=open")
+	if status != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", status, body)
+	}
+	var listed tasksResp
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	for _, task := range listed.Tasks {
+		switch task.ID {
+		case blocker.ID:
+			if task.Blocked || len(task.BlockedBy) != 0 {
+				t.Fatalf("blocker should be ready: %+v", task)
+			}
+		case dependent.ID:
+			if !task.Blocked || len(task.BlockedBy) != 1 || task.BlockedBy[0] != blocker.ID {
+				t.Fatalf("dependent list task = %+v", task)
+			}
+		}
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+dependent.ID+"/claim?as=mayachen", `{}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "blocked by "+blocker.ID) {
+		t.Fatalf("claim blocked status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+assigned.ID+"/submit?as=devnull",
+		`{"text":"premature"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "blocked by "+blocker.ID) {
+		t.Fatalf("submit blocked status = %d body=%s", status, body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+dependent.ID)
+	if status != http.StatusOK {
+		t.Fatalf("detail status = %d body=%s", status, body)
+	}
+	var detail struct {
+		Blocked   bool     `json:"blocked"`
+		BlockedBy []string `json:"blocked_by"`
+		Blockers  []struct {
+			ID     string `json:"id"`
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		} `json:"blockers"`
+		Blocking []struct {
+			ID string `json:"id"`
+		} `json:"blocking"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if !detail.Blocked || len(detail.Blockers) != 1 || detail.Blockers[0].ID != blocker.ID ||
+		detail.Blockers[0].Title != "gather numbers" || detail.Blockers[0].Status != "open" || len(detail.Blocking) != 0 {
+		t.Fatalf("dependent detail = %s", body)
+	}
+	status, body = fetch(t, srv.URL+"/api/tasks/"+blocker.ID)
+	if status != http.StatusOK {
+		t.Fatalf("blocker detail status = %d body=%s", status, body)
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode blocker detail: %v", err)
+	}
+	if detail.Blocked || len(detail.Blockers) != 0 || len(detail.Blocking) != 2 {
+		t.Fatalf("blocker detail = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"bad dependency","blocked_by":["t_missing"]}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "unknown task_id t_missing") {
+		t.Fatalf("unknown blocker status = %d body=%s", status, body)
+	}
+
+	for _, step := range []struct {
+		path string
+		body string
+	}{
+		{"/api/tasks/" + blocker.ID + "/claim?as=mayachen", `{}`},
+		{"/api/tasks/" + blocker.ID + "/submit?as=mayachen", `{"text":"numbers collected"}`},
+		{"/api/tasks/" + blocker.ID + "/review?as=dan", `{"approve":true,"text":"good"}`},
+	} {
+		status, body = send(t, http.MethodPost, srv.URL+step.path, step.body)
+		if status != http.StatusOK {
+			t.Fatalf("%s status = %d body=%s", step.path, status, body)
+		}
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+dependent.ID)
+	if status != http.StatusOK {
+		t.Fatalf("unblocked detail status = %d body=%s", status, body)
+	}
+	detail = struct {
+		Blocked   bool     `json:"blocked"`
+		BlockedBy []string `json:"blocked_by"`
+		Blockers  []struct {
+			ID     string `json:"id"`
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		} `json:"blockers"`
+		Blocking []struct {
+			ID string `json:"id"`
+		} `json:"blocking"`
+	}{}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode unblocked detail: %v", err)
+	}
+	if detail.Blocked || len(detail.BlockedBy) != 0 || len(detail.Blockers) != 1 || detail.Blockers[0].Status != "done" {
+		t.Fatalf("unblocked detail = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+dependent.ID+"/claim?as=mayachen", `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("claim unblocked status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+assigned.ID+"/submit?as=devnull",
+		`{"text":"report written"}`)
+	if status != http.StatusOK {
+		t.Fatalf("submit unblocked status = %d body=%s", status, body)
 	}
 }
 

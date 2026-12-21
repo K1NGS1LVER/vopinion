@@ -198,6 +198,7 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		ID:        "t_child",
 		CreatorID: maya.ID,
 		ParentID:  parent.ID,
+		BlockedBy: []string{task.ID},
 		Title:     "add benchmark",
 		Status:    domain.TaskOpen,
 		CreatedAt: now.Add(-2 * time.Second),
@@ -209,10 +210,116 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		t.Fatalf("turn: %v", err)
 	}
 	prompt := fc.lastReq.Messages[len(fc.lastReq.Messages)-1].Content
-	for _, want := range []string{"[t_inbox]", "summarize incident", "matches=CUDA", `parent="ship latency fix" (t_parent)`, "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK", "REOPEN_TASK"} {
+	for _, want := range []string{
+		`[t_inbox] "summarize incident" status=open by @mayachen ready matches=CUDA`,
+		`parent="ship latency fix" (t_parent)`,
+		"blocked_by=t_inbox",
+		"ASSIGN_TASK",
+		"CLAIM_TASK",
+		"SUBMIT_TASK",
+		"REVIEW_TASK",
+		"REOPEN_TASK",
+	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestTaskDependenciesGateActions(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("devnull: %v", err)
+	}
+
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","target_id":"devnull","title":"gather numbers"}]}`,
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("assign blocker turn: %v", err)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	blockerID := tasks[0].ID
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","target_id":"devnull","title":"write report","blocked_by":[%q]}]}`, blockerID)}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("assign dependent turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("assign dependent applied = %+v", res.Applied)
+	}
+	tasks, err = st.ListTasks("", 10)
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	var dependentID string
+	for _, task := range tasks {
+		if task.Title == "write report" {
+			dependentID = task.ID
+			if !task.IsBlocked() || len(task.BlockedBy) != 1 || task.BlockedBy[0] != blockerID {
+				t.Fatalf("dependent blocked_by = %v", task.BlockedBy)
+			}
+		}
+	}
+	if dependentID == "" {
+		t.Fatalf("dependent task missing: %+v", tasks)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"draft"}]}`, dependentID)}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("blocked submit turn: %v", err)
+	}
+	if len(res.Applied) != 1 || !res.Applied[0].Skipped || res.Applied[0].Reason != "blocked by "+blockerID {
+		t.Fatalf("blocked submit applied = %+v", res.Applied)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"numbers"}]}`, blockerID)}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("blocker submit turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("blocker submit applied = %+v", res.Applied)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"pleased","actions":[{"type":"REVIEW_TASK","task_id":%q,"approve":true,"text":"good"}]}`, blockerID)}
+	res, err = d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("blocker review turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("blocker review applied = %+v", res.Applied)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"draft done"}]}`, dependentID)}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("unblocked submit turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("unblocked submit applied = %+v", res.Applied)
+	}
+
+	fc.responses = []string{
+		`{"mood":"busy","actions":[{"type":"ASSIGN_TASK","title":"ghost dep","blocked_by":["t_missing"]}]}`,
+	}
+	res, err = d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("unknown blocker turn: %v", err)
+	}
+	if len(res.Applied) != 1 || !res.Applied[0].Skipped || res.Applied[0].Reason != "unknown task_id t_missing" {
+		t.Fatalf("unknown blocker applied = %+v", res.Applied)
 	}
 }
 

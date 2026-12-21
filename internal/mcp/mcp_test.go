@@ -387,7 +387,7 @@ func TestTaskToolsLifecycle(t *testing.T) {
 	}
 	detailOut = structured(t, res)
 	detailDigest, _ = detailOut["digest"].(string)
-	if !strings.Contains(detailDigest, "children (1):") || !strings.Contains(detailDigest, subID) {
+	if !strings.Contains(detailDigest, "children (0/1 done):") || !strings.Contains(detailDigest, subID) {
 		t.Fatalf("root digest = %q", detailDigest)
 	}
 
@@ -545,5 +545,164 @@ func TestTaskToolsLifecycle(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("review memory missing: %+v", memories)
+	}
+}
+
+func errorText(res *sdk.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*sdk.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+func TestTaskDependencyTools(t *testing.T) {
+	st := seedStore(t)
+	dan := connect(t, st, "dan")
+	maya := connect(t, st, "mayachen")
+
+	res, err := dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "gather numbers", "text": "metrics for the report"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("assign blocker: %v %v", err, res)
+	}
+	blockerOut := structured(t, res)
+	blockerID, _ := blockerOut["id"].(string)
+	if blockerID == "" {
+		t.Fatalf("blocker output = %v", blockerOut)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "assign_task",
+		Arguments: map[string]any{
+			"title":      "write report",
+			"blocked_by": []string{blockerID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("assign dependent: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("assign dependent tool error: %v", res.Content)
+	}
+	depOut := structured(t, res)
+	depID, _ := depOut["id"].(string)
+	if depID == "" || depOut["blocked"] != true {
+		t.Fatalf("dependent output = %v", depOut)
+	}
+	if ids, ok := depOut["blocked_by"].([]any); !ok || len(ids) != 1 || ids[0] != blockerID {
+		t.Fatalf("dependent blocked_by = %v", depOut["blocked_by"])
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "list_tasks",
+		Arguments: map[string]any{"status": "open"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("list tasks: %v", err)
+	}
+	listOut := structured(t, res)
+	digest, _ := listOut["digest"].(string)
+	if !strings.Contains(digest, "blocked_by="+blockerID) {
+		t.Fatalf("list digest = %q", digest)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": depID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get dependent: %v", err)
+	}
+	depDigest := structured(t, res)["digest"].(string)
+	firstLine := strings.SplitN(depDigest, "\n", 2)[0]
+	if !strings.Contains(firstLine, "blocked_by="+blockerID) ||
+		!strings.Contains(depDigest, "blockers (1):") ||
+		!strings.Contains(depDigest, "gather numbers") {
+		t.Fatalf("dependent digest = %q", depDigest)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": blockerID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get blocker: %v", err)
+	}
+	blockerDigest := structured(t, res)["digest"].(string)
+	if !strings.Contains(blockerDigest, "blocking (1):") || !strings.Contains(blockerDigest, depID) {
+		t.Fatalf("blocker digest = %q", blockerDigest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "claim_task",
+		Arguments: map[string]any{"task_id": depID},
+	})
+	if err != nil {
+		t.Fatalf("claim blocked call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "blocked by "+blockerID) {
+		t.Fatalf("claim blocked result = %v", res.Content)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "claim_task",
+		Arguments: map[string]any{"task_id": blockerID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("claim blocker: %v %v", err, res)
+	}
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "submit_task",
+		Arguments: map[string]any{"task_id": blockerID, "text": "numbers collected"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("submit blocker: %v %v", err, res)
+	}
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "review_task",
+		Arguments: map[string]any{"task_id": blockerID, "approve": true, "text": "good"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("review blocker: %v %v", err, res)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": depID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get unblocked: %v %v", err, res)
+	}
+	unblockedDigest := structured(t, res)["digest"].(string)
+	unblockedFirst := strings.SplitN(unblockedDigest, "\n", 2)[0]
+	if strings.Contains(unblockedFirst, "blocked_by=") {
+		t.Fatalf("still blocked digest = %q", unblockedDigest)
+	}
+	if !strings.Contains(unblockedDigest, "blockers (1):") || !strings.Contains(unblockedDigest, "status=done") {
+		t.Fatalf("unblocked blockers digest = %q", unblockedDigest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "claim_task",
+		Arguments: map[string]any{"task_id": depID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("claim unblocked: %v %v", err, res)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "ghost", "blocked_by": []string{"t_missing"}},
+	})
+	if err != nil {
+		t.Fatalf("assign unknown blocker call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "unknown task_id t_missing") {
+		t.Fatalf("assign unknown blocker result = %v", res.Content)
 	}
 }

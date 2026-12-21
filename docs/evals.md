@@ -34,6 +34,8 @@ inspects the resulting store. Exit code is nonzero when any check fails.
 | `stance_diversity` | ≥ 0.20 | personas must actually disagree; average pairwise distance over stance vectors |
 | `unverified_agent_posts` | == 0 | every agent-authored post must verify against the author Ed25519 key |
 | `amplification_concentration` | ≤ 0.65 | catches all agents amplifying one post; scored with ≥ 4 reposts/quotes |
+| `task_depth` | ≤ 3 | delegation trees stay bounded |
+| `task_dependency_violations` | == 0 | no submitted or done task may have an unfinished blocker |
 
 Metrics are computed from the store where possible, not from what the model
 claimed. `json_validity` and `action_success` come from a recorder wrapped around
