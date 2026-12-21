@@ -72,7 +72,7 @@ func TestToolsListed(t *testing.T) {
 	}
 	want := []string{
 		"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow",
-		"list_tasks", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
+		"list_tasks", "get_task", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
 	}
 	got := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -334,6 +334,72 @@ func TestTaskToolsLifecycle(t *testing.T) {
 	digest, _ := listOut["digest"].(string)
 	if !strings.Contains(digest, id) || !strings.Contains(digest, "check the queue") {
 		t.Fatalf("task digest = %q", digest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "assign_task",
+		Arguments: map[string]any{
+			"title":          "add benchmark",
+			"text":           "compare before and after",
+			"assignee":       "devnull",
+			"parent_task_id": id,
+		},
+	})
+	if err != nil {
+		t.Fatalf("assign subtask: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("assign subtask tool error: %v", res.Content)
+	}
+	out = structured(t, res)
+	subID, _ := out["id"].(string)
+	if subID == "" {
+		t.Fatalf("subtask output = %v", out)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": subID},
+	})
+	if err != nil {
+		t.Fatalf("get subtask: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("get subtask tool error: %v", res.Content)
+	}
+	detailOut := structured(t, res)
+	detailDigest, _ := detailOut["digest"].(string)
+	for _, want := range []string{subID, "add benchmark", "body: compare before and after", "parent:", "check the queue"} {
+		if !strings.Contains(detailDigest, want) {
+			t.Fatalf("subtask digest missing %q: %q", want, detailDigest)
+		}
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": id},
+	})
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("get task tool error: %v", res.Content)
+	}
+	detailOut = structured(t, res)
+	detailDigest, _ = detailOut["digest"].(string)
+	if !strings.Contains(detailDigest, "children (1):") || !strings.Contains(detailDigest, subID) {
+		t.Fatalf("root digest = %q", detailDigest)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": "t_missing"},
+	})
+	if err != nil {
+		t.Fatalf("get missing task: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("get missing task should fail: %v", res.Content)
 	}
 
 	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{

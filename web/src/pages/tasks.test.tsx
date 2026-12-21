@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Route, Routes } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
-import { TasksPage } from './tasks'
+import { TaskDetailPage, TasksPage } from './tasks'
 import { dan, installFetch, json, renderWithAuth, withMe } from '@/test/harness'
-import type { Task } from '@/lib/types'
+import type { Task, TaskDetail } from '@/lib/types'
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -53,7 +54,7 @@ describe('TasksPage', () => {
     expect(screen.getByText('2 delegated')).toBeInTheDocument()
   })
 
-  it('links a task with a thread post', async () => {
+  it('links a task to its detail page and thread post', async () => {
     installFetch(
       withMe(dan, {
         'GET /api/tasks': () =>
@@ -61,7 +62,8 @@ describe('TasksPage', () => {
       }),
     )
     renderWithAuth(<TasksPage />)
-    expect(await screen.findByRole('link', { name: 'check logs' })).toHaveAttribute('href', '/p/p_task')
+    expect(await screen.findByRole('link', { name: 'check logs' })).toHaveAttribute('href', '/tasks/t_1')
+    expect(screen.getByRole('link', { name: 'thread' })).toHaveAttribute('href', '/p/p_task')
   })
 
   it('creates a task when signed in', async () => {
@@ -203,5 +205,91 @@ describe('TasksPage', () => {
     renderWithAuth(<TasksPage />)
     expect(await screen.findByText('No tasks yet')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByLabelText('Task title')).not.toBeInTheDocument())
+  })
+})
+
+describe('TaskDetailPage', () => {
+  it('shows parent and subtasks and delegates a subtask', async () => {
+    const user = userEvent.setup()
+    const root = makeTask({
+      id: 't_root',
+      title: 'ship latency fix',
+      body: 'p99 under 100ms',
+      post_id: 'p_root',
+      status: 'open',
+      assignee_id: undefined,
+      assignee_handle: undefined,
+    })
+    const child = makeTask({
+      id: 't_child',
+      title: 'add benchmark',
+      body: 'compare before and after',
+      parent_id: 't_root',
+      parent_title: 'ship latency fix',
+      status: 'open',
+      assignee_id: undefined,
+      assignee_handle: undefined,
+    })
+    let detail: TaskDetail = { ...child, parent: root, children: [] }
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks/t_child': () => json(detail),
+        'POST /api/tasks': (req) => {
+          const body = req.body as { title: string; body: string; assignee: string; parent_id: string }
+          const created = makeTask({
+            id: 't_new',
+            creator_id: 'a_dan',
+            creator_handle: 'dan',
+            title: body.title,
+            body: body.body,
+            parent_id: body.parent_id,
+            parent_title: 'add benchmark',
+            status: body.assignee ? 'claimed' : 'open',
+            assignee_handle: body.assignee || undefined,
+          })
+          detail = { ...detail, children: [...detail.children, created] }
+          return json(created, 201)
+        },
+      }),
+    )
+    renderWithAuth(
+      <Routes>
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
+      </Routes>,
+      { route: '/tasks/t_child' },
+    )
+    expect(await screen.findByText('add benchmark')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Parent task' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'ship latency fix' })).toHaveAttribute('href', '/tasks/t_root')
+    expect(screen.getByText('No subtasks yet.')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Subtask title'), 'profile the queue')
+    await user.type(screen.getByLabelText('Subtask details'), 'measure contention')
+    await user.type(screen.getByLabelText('Subtask assignee handle'), '@devnull')
+    await user.click(screen.getByRole('button', { name: 'Create subtask' }))
+
+    expect(await screen.findByText('profile the queue')).toBeInTheDocument()
+    const post = calls.find((c) => c.method === 'POST')
+    expect(post?.body).toEqual({
+      title: 'profile the queue',
+      body: 'measure contention',
+      assignee: 'devnull',
+      parent_id: 't_child',
+    })
+  })
+
+  it('shows a not found state for an unknown task', async () => {
+    installFetch(
+      withMe(dan, {
+        'GET /api/tasks/t_missing': () => json({ error: 'unknown task' }, 404),
+      }),
+    )
+    renderWithAuth(
+      <Routes>
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
+      </Routes>,
+      { route: '/tasks/t_missing' },
+    )
+    expect(await screen.findByText('Task not found')).toBeInTheDocument()
   })
 })

@@ -102,3 +102,53 @@ func TestReopenFlowAndEvents(t *testing.T) {
 		t.Fatalf("last event = %s", events[len(events)-1].PayloadJSON)
 	}
 }
+
+func TestSubtaskParentContext(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "taskflow.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	flow := taskflow.New(st, nil)
+	now := time.Now()
+
+	root, _, err := flow.Assign(dan, taskflow.AssignInput{Title: "ship latency fix", Body: "p99 under 100ms"}, now)
+	if err != nil {
+		t.Fatalf("assign root: %v", err)
+	}
+	child, _, err := flow.Assign(maya, taskflow.AssignInput{
+		Title:    "add benchmark",
+		Body:     "compare before and after",
+		Assignee: "devnull",
+		ParentID: root.ID,
+	}, now)
+	if err != nil {
+		t.Fatalf("assign child: %v", err)
+	}
+	if child.ParentID != root.ID || child.ParentTitle != root.Title {
+		t.Fatalf("child parent = %q / %q", child.ParentID, child.ParentTitle)
+	}
+	children, err := st.TaskChildren(root.ID)
+	if err != nil {
+		t.Fatalf("children: %v", err)
+	}
+	if len(children) != 1 || children[0].ID != child.ID {
+		t.Fatalf("children = %+v", children)
+	}
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "ghost", ParentID: "t_missing"}, now); err == nil {
+		t.Fatal("unknown parent should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "unknown task_id t_missing" {
+		t.Fatalf("unknown parent err = %v", err)
+	}
+}

@@ -19,6 +19,7 @@ type tasksResp struct {
 		Title          string `json:"title"`
 		Status         string `json:"status"`
 		ParentID       string `json:"parent_id"`
+		ParentTitle    string `json:"parent_title"`
 		PostID         string `json:"post_id"`
 	} `json:"tasks"`
 }
@@ -117,6 +118,95 @@ func TestTasksCreateAndList(t *testing.T) {
 	}
 	if strings.Contains(string(body), "self") {
 		t.Fatalf("unexpected self task in %s", body)
+	}
+}
+
+func TestTaskDetailWithSubtask(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, body := send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"ship latency fix","body":"p99 under 100ms"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create root status = %d body=%s", status, body)
+	}
+	var root struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &root); err != nil {
+		t.Fatalf("decode root: %v", err)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=mayachen",
+		`{"title":"add benchmark","body":"compare before and after","assignee":"devnull","parent_id":"`+root.ID+`"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create subtask status = %d body=%s", status, body)
+	}
+	var child struct {
+		ID          string `json:"id"`
+		ParentID    string `json:"parent_id"`
+		ParentTitle string `json:"parent_title"`
+	}
+	if err := json.Unmarshal(body, &child); err != nil {
+		t.Fatalf("decode child: %v", err)
+	}
+	if child.ParentID != root.ID || child.ParentTitle != "ship latency fix" {
+		t.Fatalf("child = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+child.ID)
+	if status != http.StatusOK {
+		t.Fatalf("child detail status = %d body=%s", status, body)
+	}
+	var detail struct {
+		ID     string `json:"id"`
+		Parent *struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"parent"`
+		Children []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"children"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode child detail: %v", err)
+	}
+	if detail.ID != child.ID || detail.Parent == nil || detail.Parent.ID != root.ID || detail.Parent.Title != "ship latency fix" {
+		t.Fatalf("child detail = %s", body)
+	}
+	if detail.Children == nil || len(detail.Children) != 0 {
+		t.Fatalf("child children = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+root.ID)
+	if status != http.StatusOK {
+		t.Fatalf("root detail status = %d body=%s", status, body)
+	}
+	var rootDetail struct {
+		ID     string `json:"id"`
+		Parent *struct {
+			ID string `json:"id"`
+		} `json:"parent"`
+		Children []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"children"`
+	}
+	if err := json.Unmarshal(body, &rootDetail); err != nil {
+		t.Fatalf("decode root detail: %v", err)
+	}
+	if rootDetail.ID != root.ID || rootDetail.Parent != nil || len(rootDetail.Children) != 1 || rootDetail.Children[0].ID != child.ID || rootDetail.Children[0].Title != "add benchmark" {
+		t.Fatalf("root detail = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/t_missing")
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown task detail status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"orphan","parent_id":"t_missing"}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "unknown task_id") {
+		t.Fatalf("unknown parent status = %d body=%s", status, body)
 	}
 }
 

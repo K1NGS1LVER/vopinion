@@ -58,6 +58,16 @@ func TestTaskLifecycleAndStats(t *testing.T) {
 	if got.CreatorHandle != "devnull" || got.AssigneeHandle != "mayachen" {
 		t.Fatalf("handles = %q / %q", got.CreatorHandle, got.AssigneeHandle)
 	}
+	if got.ParentTitle != "root task" {
+		t.Fatalf("parent title = %q, want root task", got.ParentTitle)
+	}
+	children, err := st.TaskChildren(root.ID)
+	if err != nil {
+		t.Fatalf("children: %v", err)
+	}
+	if len(children) != 1 || children[0].ID != child.ID || children[0].ParentTitle != root.Title {
+		t.Fatalf("children = %+v", children)
+	}
 
 	inbox, err := st.TaskInbox(maya.ID, 10)
 	if err != nil {

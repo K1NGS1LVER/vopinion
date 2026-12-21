@@ -69,7 +69,7 @@ export function NotificationsPage() {
                 {notifications.data.tasks.map((task) => (
                   <li key={task.id} className="border-b border-rule px-4 py-3 last:border-b-0">
                     <Link
-                      to={task.post_id ? `/p/${task.post_id}` : '/tasks'}
+                      to={`/tasks/${task.id}`}
                       className="block hover:underline"
                     >
                       <span className="text-sm font-medium">{task.title}</span>

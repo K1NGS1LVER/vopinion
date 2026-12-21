@@ -39,11 +39,12 @@ func (s *Store) CreateTask(t domain.Task) error {
 
 const taskCols = `t.id, t.creator_id, t.assignee_id, t.parent_id, t.title, t.body, t.post_id,
 	t.status, t.result, t.review_note, t.tick, t.created_at, t.updated_at,
-	c.handle, COALESCE(a.handle, '')`
+	c.handle, COALESCE(a.handle, ''), COALESCE(pt.title, '')`
 
 const taskJoin = `FROM tasks t
 	JOIN accounts c ON c.id = t.creator_id
-	LEFT JOIN accounts a ON a.id = t.assignee_id`
+	LEFT JOIN accounts a ON a.id = t.assignee_id
+	LEFT JOIN tasks pt ON pt.id = t.parent_id`
 
 func scanTaskView(sc interface{ Scan(...any) error }) (domain.TaskView, error) {
 	var (
@@ -55,7 +56,7 @@ func scanTaskView(sc interface{ Scan(...any) error }) (domain.TaskView, error) {
 	)
 	if err := sc.Scan(&v.ID, &v.CreatorID, &assignee, &parent, &v.Title, &v.Body, &postID,
 		&status, &v.Result, &v.ReviewNote, &v.Tick, &created, &updated,
-		&v.CreatorHandle, &v.AssigneeHandle); err != nil {
+		&v.CreatorHandle, &v.AssigneeHandle, &v.ParentTitle); err != nil {
 		return domain.TaskView{}, err
 	}
 	v.AssigneeID = assignee.String
@@ -91,6 +92,12 @@ func (s *Store) UpdateTask(t domain.Task) error {
 		assignee, parent, t.Title, t.Body, string(t.Status), t.Result,
 		t.ReviewNote, t.UpdatedAt.Unix(), t.ID)
 	return err
+}
+
+func (s *Store) TaskChildren(parentID string) ([]domain.TaskView, error) {
+	return s.queryTasks(`SELECT `+taskCols+` `+taskJoin+`
+		WHERE t.parent_id = ?
+		ORDER BY t.created_at ASC, t.rowid ASC LIMIT 100`, parentID)
 }
 
 func (s *Store) ListTasks(status string, limit int) ([]domain.TaskView, error) {

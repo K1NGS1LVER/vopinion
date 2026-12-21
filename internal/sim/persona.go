@@ -106,7 +106,11 @@ func UserPrompt(digest string, memories []Scored, tasks []domain.TaskView, now t
 				fmt.Fprintf(&b, " assignee=@%s", t.AssigneeHandle)
 			}
 			if t.ParentID != "" {
-				fmt.Fprintf(&b, " parent=%s", t.ParentID)
+				if t.ParentTitle != "" {
+					fmt.Fprintf(&b, " parent=%q (%s)", t.ParentTitle, t.ParentID)
+				} else {
+					fmt.Fprintf(&b, " parent=%s", t.ParentID)
+				}
 			}
 			if t.Status == domain.TaskSubmitted && t.Result != "" {
 				fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))

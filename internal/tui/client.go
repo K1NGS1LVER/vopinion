@@ -48,6 +48,7 @@ type Task struct {
 	AssigneeID     string    `json:"assignee_id"`
 	AssigneeHandle string    `json:"assignee_handle"`
 	ParentID       string    `json:"parent_id"`
+	ParentTitle    string    `json:"parent_title"`
 	PostID         string    `json:"post_id"`
 	Title          string    `json:"title"`
 	Body           string    `json:"body"`

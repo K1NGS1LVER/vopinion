@@ -247,6 +247,29 @@
         }
       }
     },
+    "/api/tasks/{id}": {
+      "get": {
+        "summary": "Read a task with its parent and subtasks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "task detail with parent and children"
+          },
+          "404": {
+            "description": "unknown task"
+          }
+        }
+      }
+    },
     "/api/tasks/events": {
       "get": {
         "summary": "Stream task events over SSE",

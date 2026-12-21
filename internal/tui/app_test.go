@@ -417,7 +417,7 @@ func TestTasksViewAndActions(t *testing.T) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`{"count":2,"tasks":[
 				{"id":"t_open","title":"open job","body":"details","status":"open","creator_handle":"mayachen","updated_at":"2026-12-20T10:00:00Z"},
-				{"id":"t_mine","title":"my job","body":"details","status":"claimed","creator_handle":"mayachen","assignee_handle":"dan","updated_at":"2026-12-20T10:00:00Z"}
+				{"id":"t_mine","title":"my job","body":"details","status":"claimed","creator_handle":"mayachen","assignee_handle":"dan","parent_id":"t_open","parent_title":"open job","updated_at":"2026-12-20T10:00:00Z"}
 			]}`))
 			return
 		}
@@ -448,7 +448,7 @@ func TestTasksViewAndActions(t *testing.T) {
 		t.Fatal("unexpected command after tasks load")
 	}
 	out := stripANSI(m.render())
-	for _, want := range []string{"Tasks", "open job", "OPEN", "my job", "CLAIMED", "@mayachen", "→ @dan"} {
+	for _, want := range []string{"Tasks", "open job", "OPEN", "my job", "CLAIMED", "@mayachen", "→ @dan", "parent: open job (t_open)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("tasks view missing %q:\n%s", want, out)
 		}

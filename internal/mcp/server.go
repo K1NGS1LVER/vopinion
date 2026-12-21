@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -80,6 +82,14 @@ type listTasksInput struct {
 type tasksOutput struct {
 	Digest string `json:"digest"`
 	Count  int    `json:"count"`
+}
+
+type getTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"task id to read"`
+}
+
+type taskDetailOutput struct {
+	Digest string `json:"digest"`
 }
 
 type assignTaskInput struct {
@@ -161,6 +171,11 @@ func New(st *store.Store, actor string) *sdk.Server {
 		Name:        "list_tasks",
 		Description: "List delegated tasks as a compact text digest with task ids. Use the ids with claim_task, submit_task, or review_task.",
 	}, s.listTasks)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "get_task",
+		Description: "Read one delegated task with its body, result, parent, and child tasks.",
+	}, s.getTask)
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "assign_task",
@@ -404,6 +419,31 @@ func (s *server) listTasks(_ context.Context, _ *sdk.CallToolRequest, in listTas
 	return nil, tasksOutput{Digest: renderTaskDigest(tasks), Count: len(tasks)}, nil
 }
 
+func (s *server) getTask(_ context.Context, _ *sdk.CallToolRequest, in getTaskInput) (*sdk.CallToolResult, taskDetailOutput, error) {
+	task, err := s.st.TaskByID(in.TaskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, taskDetailOutput{}, fmt.Errorf("mcp: unknown task_id %s", in.TaskID)
+	}
+	if err != nil {
+		return nil, taskDetailOutput{}, err
+	}
+	var parent *domain.TaskView
+	if task.ParentID != "" {
+		p, err := s.st.TaskByID(task.ParentID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, taskDetailOutput{}, err
+		}
+		if err == nil {
+			parent = &p
+		}
+	}
+	children, err := s.st.TaskChildren(task.ID)
+	if err != nil {
+		return nil, taskDetailOutput{}, err
+	}
+	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children)}, nil
+}
+
 func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assignTaskInput) (*sdk.CallToolResult, taskOutput, error) {
 	acct, err := s.account()
 	if err != nil {
@@ -519,6 +559,39 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 			fmt.Fprintf(&b, " review=%q", truncateText(t.ReviewNote, 80))
 		}
 		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children []domain.TaskView) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[%s] %q status=%s by @%s", t.ID, t.Title, t.Status, t.CreatorHandle)
+	if t.AssigneeHandle != "" {
+		fmt.Fprintf(&b, " assignee=@%s", t.AssigneeHandle)
+	}
+	if t.ParentID != "" {
+		fmt.Fprintf(&b, " parent=%s", t.ParentID)
+	}
+	if t.PostID != "" {
+		fmt.Fprintf(&b, " post=%s", t.PostID)
+	}
+	b.WriteByte('\n')
+	if t.Body != "" {
+		fmt.Fprintf(&b, "body: %s\n", t.Body)
+	}
+	if t.Result != "" {
+		fmt.Fprintf(&b, "result: %s\n", t.Result)
+	}
+	if t.ReviewNote != "" {
+		fmt.Fprintf(&b, "review: %s\n", t.ReviewNote)
+	}
+	if parent != nil {
+		b.WriteString("parent:\n")
+		b.WriteString(renderTaskDigest([]domain.TaskView{*parent}))
+	}
+	if len(children) > 0 {
+		fmt.Fprintf(&b, "children (%d):\n", len(children))
+		b.WriteString(renderTaskDigest(children))
 	}
 	return b.String()
 }

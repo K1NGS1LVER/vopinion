@@ -66,6 +66,6 @@ describe('NotificationsPage', () => {
     renderWithAuth(<NotificationsPage />)
     expect(await screen.findByText('check logs')).toBeInTheDocument()
     expect(screen.getByText('@mayachen assigned you a task')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /check logs/ })).toHaveAttribute('href', '/p/p_task')
+    expect(screen.getByRole('link', { name: /check logs/ })).toHaveAttribute('href', '/tasks/t_1')
   })
 })

@@ -34,5 +34,6 @@ type TaskView struct {
 	Task
 	CreatorHandle  string
 	AssigneeHandle string
+	ParentTitle    string
 	MatchSkills    []string
 }

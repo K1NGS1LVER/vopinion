@@ -114,6 +114,7 @@ export interface Task {
   assignee_id?: string
   assignee_handle?: string
   parent_id?: string
+  parent_title?: string
   post_id?: string
   title: string
   body: string
@@ -128,4 +129,9 @@ export interface Task {
 export interface TasksResponse {
   tasks: Task[]
   count: number
+}
+
+export interface TaskDetail extends Task {
+  parent?: Task
+  children: Task[]
 }

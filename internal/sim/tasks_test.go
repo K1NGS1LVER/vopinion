@@ -184,11 +184,32 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 	if err := st.CreateTask(task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
+	parent := domain.Task{
+		ID:        "t_parent",
+		CreatorID: maya.ID,
+		Title:     "ship latency fix",
+		Status:    domain.TaskOpen,
+		CreatedAt: now.Add(-time.Second),
+	}
+	if err := st.CreateTask(parent); err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	child := domain.Task{
+		ID:        "t_child",
+		CreatorID: maya.ID,
+		ParentID:  parent.ID,
+		Title:     "add benchmark",
+		Status:    domain.TaskOpen,
+		CreatedAt: now.Add(-2 * time.Second),
+	}
+	if err := st.CreateTask(child); err != nil {
+		t.Fatalf("create child: %v", err)
+	}
 	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
 		t.Fatalf("turn: %v", err)
 	}
 	prompt := fc.lastReq.Messages[len(fc.lastReq.Messages)-1].Content
-	for _, want := range []string{"[t_inbox]", "summarize incident", "matches=CUDA", "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK", "REOPEN_TASK"} {
+	for _, want := range []string{"[t_inbox]", "summarize incident", "matches=CUDA", `parent="ship latency fix" (t_parent)`, "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK", "REOPEN_TASK"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}

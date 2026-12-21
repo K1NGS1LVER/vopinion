@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ type taskDTO struct {
 	AssigneeID     string    `json:"assignee_id,omitempty"`
 	AssigneeHandle string    `json:"assignee_handle,omitempty"`
 	ParentID       string    `json:"parent_id,omitempty"`
+	ParentTitle    string    `json:"parent_title,omitempty"`
 	PostID         string    `json:"post_id,omitempty"`
 	Title          string    `json:"title"`
 	Body           string    `json:"body"`
@@ -43,6 +46,7 @@ func toTaskDTO(v domain.TaskView) taskDTO {
 		AssigneeID:     v.AssigneeID,
 		AssigneeHandle: v.AssigneeHandle,
 		ParentID:       v.ParentID,
+		ParentTitle:    v.ParentTitle,
 		PostID:         v.PostID,
 		Title:          v.Title,
 		Body:           v.Body,
@@ -84,6 +88,45 @@ type taskRequest struct {
 	Body     string `json:"body"`
 	Assignee string `json:"assignee"`
 	ParentID string `json:"parent_id"`
+}
+
+type taskDetailDTO struct {
+	taskDTO
+	Parent   *taskDTO  `json:"parent,omitempty"`
+	Children []taskDTO `json:"children"`
+}
+
+func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.TaskByID(chi.URLParam(r, "id"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, "unknown task")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	detail := taskDetailDTO{taskDTO: toTaskDTO(v), Children: []taskDTO{}}
+	if v.ParentID != "" {
+		parent, err := s.st.TaskByID(v.ParentID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err == nil {
+			dto := toTaskDTO(parent)
+			detail.Parent = &dto
+		}
+	}
+	children, err := s.st.TaskChildren(v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, child := range children {
+		detail.Children = append(detail.Children, toTaskDTO(child))
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {

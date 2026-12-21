@@ -420,7 +420,11 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 		wrapField("review: ", t.ReviewNote)
 	}
 	if t.ParentID != "" {
-		lines = append(lines, indent+" "+th.mutedStyle().Render("parent: "+t.ParentID))
+		parent := t.ParentID
+		if t.ParentTitle != "" {
+			parent = t.ParentTitle + " (" + t.ParentID + ")"
+		}
+		lines = append(lines, indent+" "+th.mutedStyle().Render("parent: "+parent))
 	}
 	lines = append(lines, "")
 
