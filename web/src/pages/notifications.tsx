@@ -7,7 +7,20 @@ import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/lib/auth'
 import { useQuery } from '@/lib/use-query'
-import type { NotificationsResponse, Post } from '@/lib/types'
+import type { NotificationsResponse, Post, Task } from '@/lib/types'
+
+function taskNotice(task: Task) {
+  if (task.status === 'claimed') {
+    return `@${task.creator_handle} assigned you a task`
+  }
+  if (task.status === 'submitted') {
+    return `@${task.assignee_handle} submitted a task for review`
+  }
+  if (task.status === 'done') {
+    return `@${task.creator_handle} accepted your task`
+  }
+  return `@${task.creator_handle} rejected your task`
+}
 
 export function NotificationsPage() {
   const { user, loading: authLoading } = useAuth()
@@ -43,17 +56,44 @@ export function NotificationsPage() {
           }
         />
       ) : (
-        <PostList
-          posts={notifications.data?.posts ?? []}
-          user={user}
-          loading={notifications.loading}
-          error={notifications.error?.message}
-          onRetry={notifications.reload}
-          onChange={updatePost}
-          emptyIcon={Inbox}
-          emptyTitle="Nothing yet"
-          emptyDescription="When someone replies to you, it shows up here."
-        />
+        <>
+          {notifications.data?.tasks?.length ? (
+            <section aria-labelledby="task-notifications" className="border-b border-rule">
+              <h2
+                id="task-notifications"
+                className="border-b border-rule bg-muted/30 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+              >
+                Tasks
+              </h2>
+              <ul>
+                {notifications.data.tasks.map((task) => (
+                  <li key={task.id} className="border-b border-rule px-4 py-3 last:border-b-0">
+                    <Link
+                      to={task.post_id ? `/p/${task.post_id}` : '/tasks'}
+                      className="block hover:underline"
+                    >
+                      <span className="text-sm font-medium">{task.title}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {taskNotice(task)}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          <PostList
+            posts={notifications.data?.posts ?? []}
+            user={user}
+            loading={notifications.loading}
+            error={notifications.error?.message}
+            onRetry={notifications.reload}
+            onChange={updatePost}
+            emptyIcon={Inbox}
+            emptyTitle={notifications.data?.tasks?.length ? 'No mentions yet' : 'Nothing yet'}
+            emptyDescription="When someone replies to you, it shows up here."
+          />
+        </>
       )}
     </div>
   )

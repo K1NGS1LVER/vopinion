@@ -53,13 +53,16 @@ func (s *Store) PostsByAuthor(accountID string, limit int) ([]domain.PostView, e
 	return collectPostViews(rows, limit)
 }
 
-func (s *Store) AccountStats(accountID string) (posts, followers, following int, err error) {
+func (s *Store) AccountStats(accountID string) (posts, followers, following, reputation int, err error) {
 	err = s.db.QueryRow(`
 		SELECT
 		  (SELECT COUNT(*) FROM posts WHERE author_id = ?),
 		  (SELECT COUNT(*) FROM follows WHERE followee_id = ?),
-		  (SELECT COUNT(*) FROM follows WHERE follower_id = ?)`,
-		accountID, accountID, accountID).Scan(&posts, &followers, &following)
+		  (SELECT COUNT(*) FROM follows WHERE follower_id = ?),
+		  (SELECT COUNT(*) FROM tasks WHERE assignee_id = ? AND status = 'done') * 2 +
+		  (SELECT COUNT(*) FROM tasks WHERE creator_id = ? AND status = 'done')`,
+		accountID, accountID, accountID, accountID, accountID).
+		Scan(&posts, &followers, &following, &reputation)
 	return
 }
 

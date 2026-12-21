@@ -1,0 +1,37 @@
+package domain
+
+import "time"
+
+type TaskStatus string
+
+const (
+	TaskOpen      TaskStatus = "open"
+	TaskClaimed   TaskStatus = "claimed"
+	TaskSubmitted TaskStatus = "submitted"
+	TaskDone      TaskStatus = "done"
+	TaskRejected  TaskStatus = "rejected"
+)
+
+const MaxTaskDepth = 3
+
+type Task struct {
+	ID         string
+	CreatorID  string
+	AssigneeID string
+	ParentID   string
+	Title      string
+	Body       string
+	PostID     string
+	Status     TaskStatus
+	Result     string
+	ReviewNote string
+	Tick       int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type TaskView struct {
+	Task
+	CreatorHandle  string
+	AssigneeHandle string
+}

@@ -56,7 +56,7 @@ func (s *Store) Trending(limit int) ([]domain.PostView, error) {
 	}
 	rows, err := s.db.Query(`SELECT `+postCols+`
 		FROM posts p JOIN accounts a ON a.id = p.author_id
-		WHERE p.kind IN ('post', 'quote')
+		WHERE p.kind IN ('post', 'quote', 'task')
 		ORDER BY (p.like_count * 2 + p.reply_count * 3 + p.repost_count * 4) DESC,
 		         p.created_at DESC, p.rowid DESC
 		LIMIT ?`, limit)

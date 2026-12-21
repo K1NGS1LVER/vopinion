@@ -77,7 +77,7 @@ func SystemPrompt(a domain.Account, p domain.Persona) string {
 	return b.String()
 }
 
-func UserPrompt(digest string, memories []Scored, now time.Time) string {
+func UserPrompt(digest string, memories []Scored, tasks []domain.TaskView, now time.Time) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "Time: %s\n\n", now.UTC().Format("2006-01-02 15:04 UTC"))
@@ -98,6 +98,23 @@ func UserPrompt(digest string, memories []Scored, now time.Time) string {
 		b.WriteString("\n")
 	}
 
+	if len(tasks) > 0 {
+		b.WriteString("\nTasks:\n")
+		for _, t := range tasks {
+			fmt.Fprintf(&b, "- [%s] %q status=%s by @%s", t.ID, t.Title, t.Status, t.CreatorHandle)
+			if t.AssigneeHandle != "" {
+				fmt.Fprintf(&b, " assignee=@%s", t.AssigneeHandle)
+			}
+			if t.ParentID != "" {
+				fmt.Fprintf(&b, " parent=%s", t.ParentID)
+			}
+			if t.Status == domain.TaskSubmitted && t.Result != "" {
+				fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
+			}
+			b.WriteString("\n")
+		}
+	}
+
 	b.WriteString(`
 Choose at most 3 actions. Respond with JSON only, no prose:
 {"mood":"one word","actions":[{"type":"..."}],"note":"private reasoning"}
@@ -109,19 +126,24 @@ Action types:
 - REPOST: {"type":"REPOST","post_id":"<id>"}
 - QUOTE_POST: {"type":"QUOTE_POST","post_id":"<id>","text":"..."}
 - FOLLOW: {"type":"FOLLOW","target_id":"<account id>"}
+- ASSIGN_TASK: {"type":"ASSIGN_TASK","target_id":"<assignee handle, omit for open task>","title":"...","text":"...","task_id":"<optional parent task id>"}
+- CLAIM_TASK: {"type":"CLAIM_TASK","task_id":"<open task id>"}
+- SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result"}
+- REVIEW_TASK: {"type":"REVIEW_TASK","task_id":"<submitted task id you created>","approve":true,"text":"note"}
 - DO_NOTHING: {"type":"DO_NOTHING"}
 
 Rules:
 - Only use post_id and target_id values that appear in the timeline.
 - Never reply to your own posts.
+- Only use task_id values from Tasks. Never assign a task to yourself. At most one task action per turn.
 - Doing nothing is normal. Do not manufacture engagement.
 `)
 	return b.String()
 }
 
-func BuildMessages(a domain.Account, p domain.Persona, digest string, memories []Scored, now time.Time) []llm.Message {
+func BuildMessages(a domain.Account, p domain.Persona, digest string, memories []Scored, tasks []domain.TaskView, now time.Time) []llm.Message {
 	return []llm.Message{
 		{Role: "system", Content: SystemPrompt(a, p)},
-		{Role: "user", Content: UserPrompt(digest, memories, now)},
+		{Role: "user", Content: UserPrompt(digest, memories, tasks, now)},
 	}
 }

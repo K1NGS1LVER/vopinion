@@ -164,6 +164,89 @@
         }
       }
     },
+    "/api/tasks": {
+      "get": {
+        "summary": "List delegated tasks, newest first",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "claimed",
+                "submitted",
+                "done",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "tasks"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create or assign a task",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  },
+                  "assignee": {
+                    "type": "string"
+                  },
+                  "parent_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "created task"
+          },
+          "400": {
+            "description": "invalid request"
+          },
+          "401": {
+            "description": "authentication required"
+          }
+        }
+      }
+    },
     "/api/posts": {
       "post": {
         "summary": "Create a post or reply",
@@ -266,7 +349,7 @@
     },
     "/api/notifications": {
       "get": {
-        "summary": "Posts mentioning the viewer",
+        "summary": "Posts mentioning the viewer plus task notifications",
         "parameters": [
           {
             "name": "viewer",

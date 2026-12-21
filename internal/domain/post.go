@@ -9,6 +9,7 @@ const (
 	PostReply  PostKind = "reply"
 	PostRepost PostKind = "repost"
 	PostQuote  PostKind = "quote"
+	PostTask   PostKind = "task"
 )
 
 type Post struct {

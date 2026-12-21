@@ -1,0 +1,195 @@
+package sim
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"vopinion/internal/domain"
+)
+
+func TestTaskDelegationFlow(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("devnull: %v", err)
+	}
+
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","target_id":"devnull","title":"check logs","text":"audit the queue"}]}`,
+	}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("maya turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("assign applied = %+v", res.Applied)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	task := tasks[0]
+	if task.Status != domain.TaskClaimed || task.AssigneeID != dev.ID {
+		t.Fatalf("task = %+v", task)
+	}
+	if task.PostID == "" {
+		t.Fatal("task has no announcement post")
+	}
+	announcement, err := st.PostByID(task.PostID)
+	if err != nil {
+		t.Fatalf("announcement post: %v", err)
+	}
+	if announcement.Kind != domain.PostTask || announcement.RootID != task.PostID {
+		t.Fatalf("announcement = %+v", announcement)
+	}
+	if !strings.Contains(announcement.Text, "check logs") {
+		t.Fatalf("announcement text = %q", announcement.Text)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"logs checked, nothing on fire"}]}`, task.ID)}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("dev turn: %v", err)
+	}
+	if res.Applied[0].Skipped {
+		t.Fatalf("submit skipped: %s", res.Applied[0].Reason)
+	}
+	updated, _ := st.TaskByID(task.ID)
+	if updated.Status != domain.TaskSubmitted || updated.Result == "" {
+		t.Fatalf("submitted task = %+v", updated)
+	}
+	thread, err := st.Thread(task.PostID, 20)
+	if err != nil {
+		t.Fatalf("thread after submit: %v", err)
+	}
+	if len(thread) != 2 || !strings.Contains(thread[1].Text, "Submitted:") {
+		t.Fatalf("thread after submit = %+v", thread)
+	}
+	root, _ := st.PostByID(task.PostID)
+	if root.ReplyCount != 1 {
+		t.Fatalf("reply count = %d, want 1", root.ReplyCount)
+	}
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"pleased","actions":[{"type":"REVIEW_TASK","task_id":%q,"approve":true,"text":"good"}]}`, task.ID)}
+	res, err = d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("review turn: %v", err)
+	}
+	if res.Applied[0].Skipped {
+		t.Fatalf("review skipped: %s", res.Applied[0].Reason)
+	}
+	final, _ := st.TaskByID(task.ID)
+	if final.Status != domain.TaskDone {
+		t.Fatalf("final status = %s", final.Status)
+	}
+	thread, err = st.Thread(task.PostID, 20)
+	if err != nil {
+		t.Fatalf("thread after review: %v", err)
+	}
+	if len(thread) != 3 || !strings.Contains(thread[2].Text, "Accepted:") {
+		t.Fatalf("thread after review = %+v", thread)
+	}
+	memories, err := st.MemoriesFor(dev.ID, 100)
+	if err != nil {
+		t.Fatalf("dev memories: %v", err)
+	}
+	found := false
+	for _, m := range memories {
+		if strings.Contains(m.Text, `My task "check logs" was accepted by @mayachen`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("review memory missing: %+v", memories)
+	}
+	_, _, _, devRep, err := st.AccountStats(dev.ID)
+	if err != nil {
+		t.Fatalf("dev stats: %v", err)
+	}
+	_, _, _, mayaRep, err := st.AccountStats(maya.ID)
+	if err != nil {
+		t.Fatalf("maya stats: %v", err)
+	}
+	if devRep != 2 || mayaRep != 1 {
+		t.Fatalf("reputation = dev %d maya %d, want 2 and 1", devRep, mayaRep)
+	}
+}
+
+func TestTaskRails(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	now := time.Now()
+
+	fc.responses = []string{
+		`{"mood":"busy","actions":[
+			{"type":"ASSIGN_TASK","title":"open one"},
+			{"type":"ASSIGN_TASK","title":"open two"}
+		]}`,
+	}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if len(res.Applied) != 2 || res.Applied[0].Skipped || !res.Applied[1].Skipped {
+		t.Fatalf("one-task-action rail failed: %+v", res.Applied)
+	}
+	if res.Applied[1].Reason != "one task action per turn" {
+		t.Fatalf("reason = %q", res.Applied[1].Reason)
+	}
+
+	fc.responses = []string{`{"mood":"busy","actions":[{"type":"ASSIGN_TASK","target_id":"mayachen","title":"self"}]}`}
+	res, _ = d.RunTurn(context.Background(), maya.ID)
+	if !res.Applied[0].Skipped || !strings.Contains(res.Applied[0].Reason, "self") {
+		t.Fatalf("self-assign not skipped: %+v", res.Applied[0])
+	}
+
+	parent := ""
+	for i := 0; i <= domain.MaxTaskDepth; i++ {
+		task := domain.Task{
+			ID:        fmt.Sprintf("t_d%d", i),
+			CreatorID: maya.ID,
+			ParentID:  parent,
+			Title:     fmt.Sprintf("depth %d", i),
+			Status:    domain.TaskOpen,
+			CreatedAt: now,
+		}
+		if err := st.CreateTask(task); err != nil {
+			t.Fatalf("create depth %d: %v", i, err)
+		}
+		parent = task.ID
+	}
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"busy","actions":[{"type":"ASSIGN_TASK","title":"too deep","task_id":%q}]}`, parent)}
+	res, _ = d.RunTurn(context.Background(), maya.ID)
+	if !res.Applied[0].Skipped || res.Applied[0].Reason != "delegation depth limit" {
+		t.Fatalf("depth rail failed: %+v", res.Applied[0])
+	}
+}
+
+func TestPromptIncludesTaskInbox(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	now := time.Now()
+	task := domain.Task{
+		ID:        "t_inbox",
+		CreatorID: maya.ID,
+		Title:     "summarize incident",
+		Status:    domain.TaskOpen,
+		CreatedAt: now,
+	}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	prompt := fc.lastReq.Messages[len(fc.lastReq.Messages)-1].Content
+	for _, want := range []string{"[t_inbox]", "summarize incident", "ASSIGN_TASK", "CLAIM_TASK", "SUBMIT_TASK", "REVIEW_TASK"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}

@@ -50,8 +50,13 @@ func PostLine(p domain.PostView, now time.Time) string {
 		parent = " re:" + p.ParentID
 	}
 
-	return fmt.Sprintf("[%s] @%s (%s, %s)%s%s %s",
-		p.ID, p.Handle, kind, ageString(now, p.CreatedAt), parent, counts, text)
+	tag := ""
+	if p.Kind == domain.PostTask {
+		tag = "[task] "
+	}
+
+	return fmt.Sprintf("[%s] @%s (%s, %s)%s%s %s%s",
+		p.ID, p.Handle, kind, ageString(now, p.CreatedAt), parent, counts, tag, text)
 }
 
 func ageString(now, t time.Time) string {

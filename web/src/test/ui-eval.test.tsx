@@ -24,14 +24,14 @@ const fixtures = {
   'GET /api/accounts/mayachen': () =>
     json({
       account: { ...maya, following: false },
-      stats: { posts: 1, followers: 2, following: 3 },
+      stats: { posts: 1, followers: 2, following: 3, reputation: 0 },
       posts: [rootPost],
     }),
   'GET /api/posts/p_1/thread': () =>
     json({ root_id: 'p_1', count: 1, posts: [threadRoot] }),
   'GET /api/sim': () => json({ Running: true, Speed: 1, Tick: 7, RNGSeed: 42 }),
   'GET /api/sim/usage': () => json({ rows: [], in: 0, out: 0, calls: 0 }),
-  'GET /api/notifications': () => json({ viewer: 'dan', count: 1, posts: [rootPost] }),
+  'GET /api/notifications': () => json({ viewer: 'dan', count: 1, posts: [rootPost], tasks: [] }),
   'POST /api/accounts/mayachen/follow': () => json({}),
 }
 

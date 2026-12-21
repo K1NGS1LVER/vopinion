@@ -187,9 +187,10 @@ func (s *Server) postByID(w http.ResponseWriter, r *http.Request) {
 }
 
 type statsDTO struct {
-	Posts     int `json:"posts"`
-	Followers int `json:"followers"`
-	Following int `json:"following"`
+	Posts      int `json:"posts"`
+	Followers  int `json:"followers"`
+	Following  int `json:"following"`
+	Reputation int `json:"reputation"`
 }
 
 func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +205,7 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	postCount, followers, following, err := s.st.AccountStats(acct.ID)
+	postCount, followers, following, reputation, err := s.st.AccountStats(acct.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -217,7 +218,7 @@ func (s *Server) profile(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account": account,
-		"stats":   statsDTO{Posts: postCount, Followers: followers, Following: following},
+		"stats":   statsDTO{Posts: postCount, Followers: followers, Following: following, Reputation: reputation},
 		"posts":   out,
 	})
 }

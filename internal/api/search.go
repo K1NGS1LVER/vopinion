@@ -83,9 +83,19 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.postDTOs(mentions, acct)
+	tasks, err := s.st.TaskNotifications(acct.ID, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	taskOut := make([]taskDTO, 0, len(tasks))
+	for _, t := range tasks {
+		taskOut = append(taskOut, toTaskDTO(t))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"viewer": acct.Handle,
 		"count":  len(out),
 		"posts":  out,
+		"tasks":  taskOut,
 	})
 }

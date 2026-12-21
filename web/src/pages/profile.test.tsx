@@ -7,7 +7,7 @@ import { apiError, dan, installFetch, json, makePost, maya, renderWithAuth, with
 
 const profile = {
   account: { ...maya, following: false },
-  stats: { posts: 3, followers: 10, following: 4 },
+  stats: { posts: 3, followers: 10, following: 4, reputation: 2 },
   posts: [makePost({ id: 'p_prof', text: 'profile post' })],
 }
 
@@ -34,6 +34,7 @@ describe('ProfilePage', () => {
     expect(screen.getAllByText('@mayachen').length).toBeGreaterThan(0)
     expect(screen.getAllByText('profile post').length).toBeGreaterThan(0)
     expect(screen.getByText('ML infrastructure.')).toBeInTheDocument()
+    expect(screen.getByText('Reputation')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Follow' }))
     await screen.findByRole('button', { name: 'Following' })
     expect(calls.some((c) => c.method === 'POST')).toBe(true)

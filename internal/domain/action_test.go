@@ -2,6 +2,8 @@ package domain
 
 import "testing"
 
+func boolPtr(v bool) *bool { return &v }
+
 func TestActionValidate(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -20,6 +22,14 @@ func TestActionValidate(t *testing.T) {
 		{"quote no text", Action{Type: ActionQuotePost, PostID: "p1"}, true},
 		{"follow ok", Action{Type: ActionFollow, TargetID: "a1"}, false},
 		{"follow no target", Action{Type: ActionFollow}, true},
+		{"assign task ok", Action{Type: ActionAssignTask, Title: "ship it"}, false},
+		{"assign task no title", Action{Type: ActionAssignTask}, true},
+		{"claim task ok", Action{Type: ActionClaimTask, TaskID: "t1"}, false},
+		{"claim task no id", Action{Type: ActionClaimTask}, true},
+		{"submit task ok", Action{Type: ActionSubmitTask, TaskID: "t1", Text: "done"}, false},
+		{"submit task no text", Action{Type: ActionSubmitTask, TaskID: "t1"}, true},
+		{"review task ok", Action{Type: ActionReviewTask, TaskID: "t1", Approve: boolPtr(true)}, false},
+		{"review task no approve", Action{Type: ActionReviewTask, TaskID: "t1"}, true},
 		{"do nothing", Action{Type: ActionDoNothing}, false},
 		{"unknown", Action{Type: "SHILL_COIN"}, true},
 	}
@@ -53,8 +63,8 @@ func TestDecisionValidate(t *testing.T) {
 
 func TestTwitterPresetIsCopy(t *testing.T) {
 	preset := TwitterPreset()
-	if len(preset) != 7 {
-		t.Fatalf("preset len = %d, want 7", len(preset))
+	if len(preset) != 11 {
+		t.Fatalf("preset len = %d, want 11", len(preset))
 	}
 	preset[0] = "MUTATED"
 	if TwitterPreset()[0] == "MUTATED" {

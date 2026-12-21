@@ -21,7 +21,7 @@ export interface Post {
   id: string
   row_id: number
   author: PostAuthor
-  kind: 'post' | 'reply' | 'repost' | 'quote'
+  kind: 'post' | 'reply' | 'repost' | 'quote' | 'task'
   text: string
   parent_id?: string
   root_id?: string
@@ -45,7 +45,7 @@ export interface FeedResponse {
 
 export interface ProfileResponse {
   account: Account
-  stats: { posts: number; followers: number; following: number }
+  stats: { posts: number; followers: number; following: number; reputation: number }
   posts: Post[]
 }
 
@@ -65,6 +65,7 @@ export interface NotificationsResponse {
   viewer: string
   count: number
   posts: Post[]
+  tasks: Task[]
 }
 
 export interface SimState {
@@ -94,4 +95,29 @@ export interface UsageResponse {
   in: number
   out: number
   calls: number
+}
+
+export type TaskStatus = 'open' | 'claimed' | 'submitted' | 'done' | 'rejected'
+
+export interface Task {
+  id: string
+  creator_id: string
+  creator_handle: string
+  assignee_id?: string
+  assignee_handle?: string
+  parent_id?: string
+  post_id?: string
+  title: string
+  body: string
+  status: TaskStatus
+  result?: string
+  review_note?: string
+  tick: number
+  created_at: string
+  updated_at: string
+}
+
+export interface TasksResponse {
+  tasks: Task[]
+  count: number
 }

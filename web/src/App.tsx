@@ -10,6 +10,7 @@ import { HomePage } from '@/pages/home'
 import { NotificationsPage } from '@/pages/notifications'
 import { ProfilePage } from '@/pages/profile'
 import { SimPage } from '@/pages/sim'
+import { TasksPage } from '@/pages/tasks'
 import { ThreadPage } from '@/pages/thread'
 
 function NotFoundPage() {
@@ -35,6 +36,7 @@ export default function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/explore" element={<ExplorePage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
+          <Route path="/tasks" element={<TasksPage />} />
           <Route path="/sim" element={<SimPage />} />
           <Route path="/p/:id" element={<ThreadPage />} />
           <Route path="/u/:handle" element={<ProfilePage />} />

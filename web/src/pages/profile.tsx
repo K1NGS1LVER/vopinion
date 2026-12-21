@@ -156,6 +156,10 @@ export function ProfilePage() {
               <dt className="text-muted-foreground">Posts</dt>
               <dd className="tabular font-semibold">{formatCount(stats.posts)}</dd>
             </div>
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-muted-foreground">Reputation</dt>
+              <dd className="tabular font-semibold">{formatCount(stats.reputation ?? 0)}</dd>
+            </div>
           </dl>
         </div>
       </section>

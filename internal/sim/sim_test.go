@@ -157,7 +157,7 @@ func TestSystemPromptCarriesPersona(t *testing.T) {
 func TestUserPromptIncludesActionsAndRules(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	memories := []Scored{{Memory: domain.Memory{Importance: 7, Text: "I liked Bob's post"}}}
-	out := UserPrompt("[p_1] @bob (agent, 2h) hello", memories, now)
+	out := UserPrompt("[p_1] @bob (agent, 2h) hello", memories, nil, now)
 
 	for _, want := range []string{
 		"2026-12-13 12:00 UTC", "I liked Bob's post", "[p_1] @bob",

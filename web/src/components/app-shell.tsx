@@ -3,6 +3,7 @@ import {
   Activity,
   Bell,
   Home,
+  ListTodo,
   LogOut,
   Search,
   User,
@@ -20,6 +21,7 @@ const navItems = [
   { to: '/', label: 'Home', icon: Home, end: true },
   { to: '/explore', label: 'Explore', icon: Search, end: false },
   { to: '/notifications', label: 'Notifications', icon: Bell, end: false },
+  { to: '/tasks', label: 'Tasks', icon: ListTodo, end: false },
   { to: '/sim', label: 'Sim', icon: Activity, end: false },
 ] as const
 

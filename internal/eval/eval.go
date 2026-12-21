@@ -38,6 +38,17 @@ type Metrics struct {
 	UnverifiedAgentPosts       int `json:"unverified_agent_posts"`
 	MaxAmplificationsToOnePost int `json:"max_amplifications_to_one_post"`
 
+	Tasks                  int     `json:"tasks"`
+	TasksOpen              int     `json:"tasks_open"`
+	TasksClaimed           int     `json:"tasks_claimed"`
+	TasksSubmitted         int     `json:"tasks_submitted"`
+	TasksDone              int     `json:"tasks_done"`
+	TasksRejected          int     `json:"tasks_rejected"`
+	TaskMaxDepth           int     `json:"task_max_depth"`
+	TaskOrphans            int     `json:"task_orphans"`
+	TaskCompletionRate     float64 `json:"task_completion_rate"`
+	TokensPerCompletedTask float64 `json:"tokens_per_completed_task"`
+
 	TextDiversity              float64 `json:"text_diversity"`
 	ActionSuccess              float64 `json:"action_success"`
 	JSONValidity               float64 `json:"json_validity"`
@@ -158,6 +169,25 @@ func Run(ctx context.Context, st *store.Store, engine *sim.Engine, rec *Recorder
 	m.AgentPostsChecked = checked
 	m.UnverifiedAgentPosts = unverified
 
+	taskStats, err := st.TaskStats()
+	if err != nil {
+		return Report{}, err
+	}
+	m.Tasks = taskStats.Total
+	m.TasksOpen = taskStats.Open
+	m.TasksClaimed = taskStats.Claimed
+	m.TasksSubmitted = taskStats.Submitted
+	m.TasksDone = taskStats.Done
+	m.TasksRejected = taskStats.Rejected
+	m.TaskMaxDepth = taskStats.MaxDepth
+	m.TaskOrphans = taskStats.Orphans
+	if taskStats.Total > 0 {
+		m.TaskCompletionRate = float64(taskStats.Done) / float64(taskStats.Total)
+	}
+	if taskStats.Done > 0 {
+		m.TokensPerCompletedTask = float64(tokIn+tokOut) / float64(taskStats.Done)
+	}
+
 	_, maxAmp, err := st.AmplificationStats()
 	if err != nil {
 		return Report{}, err
@@ -247,6 +277,11 @@ func checks(m Metrics) []Check {
 		fmt.Sprintf("%d of %d agent posts", m.UnverifiedAgentPosts, m.AgentPostsChecked))
 	add("meta_language", float64(m.MetaLanguage), "==", 0, "")
 	add("stance_diversity", m.StanceDiversity, ">=", 0.20, "")
+	add("task_depth", float64(m.TaskMaxDepth), "<=", float64(domain.MaxTaskDepth), "")
+	if m.Tasks >= 4 {
+		add("task_completion", m.TaskCompletionRate, ">=", 0.50,
+			fmt.Sprintf("%d/%d done", m.TasksDone, m.Tasks))
+	}
 	if m.Turns > 0 {
 		add("tokens_per_turn", m.TokensPerTurn, "<=", 2500, "")
 	}

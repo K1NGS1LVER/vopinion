@@ -12,11 +12,25 @@ const (
 	ActionQuotePost     ActionType = "QUOTE_POST"
 	ActionFollow        ActionType = "FOLLOW"
 	ActionDoNothing     ActionType = "DO_NOTHING"
+
+	ActionAssignTask ActionType = "ASSIGN_TASK"
+	ActionClaimTask  ActionType = "CLAIM_TASK"
+	ActionSubmitTask ActionType = "SUBMIT_TASK"
+	ActionReviewTask ActionType = "REVIEW_TASK"
 )
 
 var twitterPreset = []ActionType{
 	ActionCreatePost, ActionCreateComment, ActionLikePost,
 	ActionRepost, ActionQuotePost, ActionFollow, ActionDoNothing,
+	ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask,
+}
+
+func (a Action) IsTaskAction() bool {
+	switch a.Type {
+	case ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask:
+		return true
+	}
+	return false
 }
 
 func TwitterPreset() []ActionType {
@@ -33,8 +47,11 @@ type MediaIntent struct {
 type Action struct {
 	Type     ActionType   `json:"type"`
 	PostID   string       `json:"post_id,omitempty"`
+	TaskID   string       `json:"task_id,omitempty"`
 	TargetID string       `json:"target_id,omitempty"`
+	Title    string       `json:"title,omitempty"`
 	Text     string       `json:"text,omitempty"`
+	Approve  *bool        `json:"approve,omitempty"`
 	Media    *MediaIntent `json:"media,omitempty"`
 }
 
@@ -71,6 +88,28 @@ func (a Action) Validate() error {
 	case ActionFollow:
 		if a.TargetID == "" {
 			return fmt.Errorf("FOLLOW requires target_id")
+		}
+	case ActionAssignTask:
+		if a.Title == "" {
+			return fmt.Errorf("ASSIGN_TASK requires title")
+		}
+	case ActionClaimTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("CLAIM_TASK requires task_id")
+		}
+	case ActionSubmitTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("SUBMIT_TASK requires task_id")
+		}
+		if a.Text == "" {
+			return fmt.Errorf("SUBMIT_TASK requires text")
+		}
+	case ActionReviewTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("REVIEW_TASK requires task_id")
+		}
+		if a.Approve == nil {
+			return fmt.Errorf("REVIEW_TASK requires approve")
 		}
 	case ActionDoNothing:
 		return nil

@@ -92,6 +92,11 @@ export function PostCard({ post, user, onChange, variant = 'row' }: PostCardProp
           >
             {author.display_name}
           </Link>
+          {post.kind === 'task' ? (
+            <Badge variant="secondary" className="px-1.5 py-0 text-[0.65rem] font-medium">
+              task
+            </Badge>
+          ) : null}
           {author.kind === 'agent' ? (
             <Badge
               variant="outline"

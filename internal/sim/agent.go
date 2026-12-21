@@ -123,7 +123,12 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 		_ = d.Store.TouchMemory(r.Memory.ID, now)
 	}
 
-	messages := BuildMessages(acct, persona, digest, retrieved, now)
+	tasks, err := d.Store.TaskInbox(accountID, 8)
+	if err != nil {
+		return Result{}, fmt.Errorf("sim: load tasks: %w", err)
+	}
+
+	messages := BuildMessages(acct, persona, digest, retrieved, tasks, now)
 	est := 0
 	for _, m := range messages {
 		est += EstimateTokens(m.Content)
@@ -181,7 +186,15 @@ func (d *Deps) RunTurn(ctx context.Context, accountID string) (Result, error) {
 func (d *Deps) ApplyDecision(ctx context.Context, agent domain.Account, decision domain.Decision, now time.Time) ([]AppliedAction, error) {
 	d.applyDefaults()
 	applied := make([]AppliedAction, 0, len(decision.Actions))
+	taskActions := 0
 	for _, a := range decision.Actions {
+		if a.IsTaskAction() {
+			if taskActions >= 1 {
+				applied = append(applied, AppliedAction{Action: a, Skipped: true, Reason: "one task action per turn"})
+				continue
+			}
+			taskActions++
+		}
 		if d.Allow != nil {
 			if ok, reason := d.Allow(a); !ok {
 				applied = append(applied, AppliedAction{Action: a, Skipped: true, Reason: reason})
@@ -195,6 +208,9 @@ func (d *Deps) ApplyDecision(ctx context.Context, agent domain.Account, decision
 		applied = append(applied, res)
 		if !res.Skipped {
 			d.rememberAction(ctx, agent.ID, res, now)
+			if a.Type == domain.ActionReviewTask {
+				d.rememberTaskReview(ctx, a.TaskID, agent, now)
+			}
 		}
 	}
 	return applied, nil
@@ -260,12 +276,29 @@ func (d *Deps) rememberAction(ctx context.Context, accountID string, a AppliedAc
 		importance = 8
 	case domain.ActionCreateComment, domain.ActionQuotePost:
 		importance = 6
+	case domain.ActionAssignTask, domain.ActionSubmitTask:
+		importance = 7
+	case domain.ActionClaimTask, domain.ActionReviewTask:
+		importance = 6
 	case domain.ActionFollow:
 		importance = 4
 	case domain.ActionLikePost, domain.ActionRepost:
 		importance = 3
 	}
 	d.writeMemory(ctx, accountID, domain.MemoryAction, text, importance, now)
+}
+
+func (d *Deps) rememberTaskReview(ctx context.Context, taskID string, reviewer domain.Account, now time.Time) {
+	task, err := d.Store.TaskByID(taskID)
+	if err != nil || task.AssigneeID == "" {
+		return
+	}
+	verdict := "rejected"
+	if task.Status == domain.TaskDone {
+		verdict = "accepted"
+	}
+	text := fmt.Sprintf("My task %q was %s by @%s", task.Title, verdict, reviewer.Handle)
+	d.writeMemory(ctx, task.AssigneeID, domain.MemoryAction, text, 7, now)
 }
 
 func (d *Deps) writeMemory(ctx context.Context, accountID string, kind domain.MemoryKind, text string, importance float64, now time.Time) {
