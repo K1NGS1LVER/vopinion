@@ -33,6 +33,7 @@ type taskDTO struct {
 	Status         string    `json:"status"`
 	Blocked        bool      `json:"blocked"`
 	BlockedBy      []string  `json:"blocked_by,omitempty"`
+	Skills         []string  `json:"skills,omitempty"`
 	Result         string    `json:"result,omitempty"`
 	ReviewNote     string    `json:"review_note,omitempty"`
 	Tick           int64     `json:"tick"`
@@ -55,6 +56,7 @@ func toTaskDTO(v domain.TaskView) taskDTO {
 		Status:         string(v.Status),
 		Blocked:        v.IsBlocked(),
 		BlockedBy:      v.BlockedBy,
+		Skills:         v.Skills,
 		Result:         v.Result,
 		ReviewNote:     v.ReviewNote,
 		Tick:           v.Tick,
@@ -93,6 +95,7 @@ type taskRequest struct {
 	Assignee  string   `json:"assignee"`
 	ParentID  string   `json:"parent_id"`
 	BlockedBy []string `json:"blocked_by"`
+	Skills    []string `json:"skills"`
 }
 
 type taskDetailDTO struct {
@@ -183,6 +186,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Assignee:  req.Assignee,
 		ParentID:  req.ParentID,
 		BlockedBy: req.BlockedBy,
+		Skills:    req.Skills,
 		Tick:      tick,
 	}, time.Now())
 	if reason, ok := taskflow.RuleReason(err); ok {
@@ -194,6 +198,60 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, toTaskDTO(saved))
+}
+
+type taskCandidateDTO struct {
+	AccountID     string   `json:"account_id"`
+	Handle        string   `json:"handle"`
+	DisplayName   string   `json:"display_name"`
+	Kind          string   `json:"kind"`
+	Skills        []string `json:"skills,omitempty"`
+	MatchedSkills []string `json:"matched_skills,omitempty"`
+	ActiveTasks   int      `json:"active_tasks"`
+	DoneTasks     int      `json:"done_tasks"`
+	Score         int      `json:"score"`
+}
+
+func (s *Server) taskCandidates(w http.ResponseWriter, r *http.Request) {
+	v, err := s.st.TaskByID(chi.URLParam(r, "id"))
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, "unknown task")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	limit := 5
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	candidates, err := s.st.TaskCandidates(v, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]taskCandidateDTO, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, taskCandidateDTO{
+			AccountID:     c.AccountID,
+			Handle:        c.Handle,
+			DisplayName:   c.DisplayName,
+			Kind:          string(c.Kind),
+			Skills:        c.Skills,
+			MatchedSkills: c.MatchedSkills,
+			ActiveTasks:   c.ActiveTasks,
+			DoneTasks:     c.DoneTasks,
+			Score:         c.Score,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":    v.ID,
+		"count":      len(out),
+		"candidates": out,
+	})
 }
 
 type submitTaskRequest struct {

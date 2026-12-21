@@ -57,6 +57,7 @@ type Action struct {
 	Text      string       `json:"text,omitempty"`
 	Approve   *bool        `json:"approve,omitempty"`
 	BlockedBy []string     `json:"blocked_by,omitempty"`
+	Skills    []string     `json:"skills,omitempty"`
 	Media     *MediaIntent `json:"media,omitempty"`
 }
 
@@ -104,6 +105,14 @@ func (a Action) Validate() error {
 		for _, id := range a.BlockedBy {
 			if strings.TrimSpace(id) == "" {
 				return fmt.Errorf("ASSIGN_TASK blocked_by contains empty task id")
+			}
+		}
+		if len(a.Skills) > MaxTaskSkills {
+			return fmt.Errorf("ASSIGN_TASK accepts at most %d skills", MaxTaskSkills)
+		}
+		for _, skill := range a.Skills {
+			if strings.TrimSpace(skill) == "" {
+				return fmt.Errorf("ASSIGN_TASK skills contains empty value")
 			}
 		}
 	case ActionClaimTask:

@@ -61,6 +61,7 @@ func NewWithOptions(st *store.Store, opts Options) http.Handler {
 		r.Post("/tasks", s.createTask)
 		r.Get("/tasks/events", s.taskEvents)
 		r.Get("/tasks/{id}", s.taskByID)
+		r.Get("/tasks/{id}/candidates", s.taskCandidates)
 		r.Post("/tasks/{id}/claim", s.claimTask)
 		r.Post("/tasks/{id}/submit", s.submitTask)
 		r.Post("/tasks/{id}/review", s.reviewTask)

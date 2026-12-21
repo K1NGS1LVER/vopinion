@@ -15,6 +15,7 @@ const (
 const (
 	MaxTaskDepth    = 3
 	MaxTaskBlockers = 5
+	MaxTaskSkills   = 5
 )
 
 type Task struct {
@@ -23,6 +24,7 @@ type Task struct {
 	AssigneeID string
 	ParentID   string
 	BlockedBy  []string
+	Skills     []string
 	Title      string
 	Body       string
 	PostID     string
@@ -44,4 +46,16 @@ type TaskView struct {
 
 func (v TaskView) IsBlocked() bool {
 	return len(v.BlockedBy) > 0
+}
+
+type TaskCandidate struct {
+	AccountID     string
+	Handle        string
+	DisplayName   string
+	Kind          AccountKind
+	Skills        []string
+	MatchedSkills []string
+	ActiveTasks   int
+	DoneTasks     int
+	Score         int
 }

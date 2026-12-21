@@ -121,6 +121,7 @@ export interface Task {
   status: TaskStatus
   blocked?: boolean
   blocked_by?: string[]
+  skills?: string[]
   result?: string
   review_note?: string
   tick: number
@@ -140,4 +141,22 @@ export interface TaskDetail extends Task {
   children: Task[]
   children_done: number
   children_total: number
+}
+
+export interface TaskCandidate {
+  account_id: string
+  handle: string
+  display_name: string
+  kind: AccountKind
+  skills?: string[]
+  matched_skills?: string[]
+  active_tasks: number
+  done_tasks: number
+  score: number
+}
+
+export interface CandidatesResponse {
+  task_id: string
+  count: number
+  candidates: TaskCandidate[]
 }

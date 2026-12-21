@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,7 +73,7 @@ func TestToolsListed(t *testing.T) {
 	}
 	want := []string{
 		"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow",
-		"list_tasks", "get_task", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
+		"list_tasks", "get_task", "recommend_assignees", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
 	}
 	got := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -704,5 +705,85 @@ func TestTaskDependencyTools(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(errorText(res), "unknown task_id t_missing") {
 		t.Fatalf("assign unknown blocker result = %v", res.Content)
+	}
+}
+
+func TestTaskSkillsAndRecommendationTools(t *testing.T) {
+	st := seedStore(t)
+	dan := connect(t, st, "dan")
+	maya := connect(t, st, "mayachen")
+
+	res, err := dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "assign_task",
+		Arguments: map[string]any{
+			"title":  "kernel audit",
+			"text":   "inspect CUDA kernels",
+			"skills": []string{"CUDA", "Go", "cuda"},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("assign skilled: %v %v", err, res)
+	}
+	out := structured(t, res)
+	taskID, _ := out["id"].(string)
+	if taskID == "" {
+		t.Fatalf("assign output = %v", out)
+	}
+	skills, ok := out["skills"].([]any)
+	if !ok || len(skills) != 2 || skills[0] != "CUDA" || skills[1] != "Go" {
+		t.Fatalf("assign skills = %v", out["skills"])
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get skilled task: %v", err)
+	}
+	digest := structured(t, res)["digest"].(string)
+	if !strings.Contains(digest, "skills=CUDA,Go") {
+		t.Fatalf("task digest = %q", digest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "recommend_assignees",
+		Arguments: map[string]any{"task_id": taskID, "limit": 3},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("recommend: %v %v", err, res)
+	}
+	recOut := structured(t, res)
+	recDigest, _ := recOut["digest"].(string)
+	if !strings.Contains(recDigest, "@mayachen") || !strings.Contains(recDigest, "matched=CUDA,Go") {
+		t.Fatalf("recommend digest = %q", recDigest)
+	}
+	switch count := recOut["count"].(type) {
+	case int:
+		if count < 1 {
+			t.Fatalf("recommend count = %v", recOut["count"])
+		}
+	case float64:
+		if count < 1 {
+			t.Fatalf("recommend count = %v", recOut["count"])
+		}
+	case json.Number:
+		n, err := count.Int64()
+		if err != nil || n < 1 {
+			t.Fatalf("recommend count = %v err=%v", recOut["count"], err)
+		}
+	default:
+		t.Fatalf("recommend count = %v (%T)", recOut["count"], recOut["count"])
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "recommend_assignees",
+		Arguments: map[string]any{"task_id": "t_missing"},
+	})
+	if err != nil {
+		t.Fatalf("recommend missing call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "unknown task_id t_missing") {
+		t.Fatalf("recommend missing result = %v", res.Content)
 	}
 }

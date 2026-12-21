@@ -92,12 +92,23 @@ type taskDetailOutput struct {
 	Digest string `json:"digest"`
 }
 
+type recommendAssigneesInput struct {
+	TaskID string `json:"task_id" jsonschema:"task id to find assignees for"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"max candidates, default 3, max 10"`
+}
+
+type recommendAssigneesOutput struct {
+	Digest string `json:"digest"`
+	Count  int    `json:"count"`
+}
+
 type assignTaskInput struct {
 	Title        string   `json:"title" jsonschema:"task title"`
 	Text         string   `json:"text,omitempty" jsonschema:"optional task details"`
 	Assignee     string   `json:"assignee,omitempty" jsonschema:"assignee handle without @; omit for an open task"`
 	ParentTaskID string   `json:"parent_task_id,omitempty" jsonschema:"optional parent task id for delegation"`
 	BlockedBy    []string `json:"blocked_by,omitempty" jsonschema:"optional task ids that must be done before this task can be claimed or submitted"`
+	Skills       []string `json:"skills,omitempty" jsonschema:"optional required skills for the task, max 5"`
 }
 
 type claimTaskInput struct {
@@ -127,6 +138,7 @@ type taskOutput struct {
 	Assignee  string   `json:"assignee,omitempty"`
 	Blocked   bool     `json:"blocked"`
 	BlockedBy []string `json:"blocked_by,omitempty"`
+	Skills    []string `json:"skills,omitempty"`
 	PostID    string   `json:"post_id,omitempty"`
 	Message   string   `json:"message"`
 }
@@ -177,8 +189,13 @@ func New(st *store.Store, actor string) *sdk.Server {
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "get_task",
-		Description: "Read one delegated task with its body, result, parent, and child tasks.",
+		Description: "Read one delegated task with its body, result, parent, blockers, blocking tasks, and child tasks.",
 	}, s.getTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "recommend_assignees",
+		Description: "Rank accounts for a task by matched skills, completed tasks, and current workload.",
+	}, s.recommendAssignees)
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "assign_task",
@@ -455,6 +472,28 @@ func (s *server) getTask(_ context.Context, _ *sdk.CallToolRequest, in getTaskIn
 	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children, blockers, blocking)}, nil
 }
 
+func (s *server) recommendAssignees(_ context.Context, _ *sdk.CallToolRequest, in recommendAssigneesInput) (*sdk.CallToolResult, recommendAssigneesOutput, error) {
+	task, err := s.st.TaskByID(in.TaskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, recommendAssigneesOutput{}, fmt.Errorf("mcp: unknown task_id %s", in.TaskID)
+	}
+	if err != nil {
+		return nil, recommendAssigneesOutput{}, err
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 3
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	candidates, err := s.st.TaskCandidates(task, limit)
+	if err != nil {
+		return nil, recommendAssigneesOutput{}, err
+	}
+	return nil, recommendAssigneesOutput{Digest: renderCandidateDigest(candidates), Count: len(candidates)}, nil
+}
+
 func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assignTaskInput) (*sdk.CallToolResult, taskOutput, error) {
 	acct, err := s.account()
 	if err != nil {
@@ -466,6 +505,7 @@ func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assign
 		Assignee:  in.Assignee,
 		ParentID:  in.ParentTaskID,
 		BlockedBy: in.BlockedBy,
+		Skills:    in.Skills,
 	}, time.Now())
 	if err != nil {
 		return nil, taskOutput{}, taskToolErr(err)
@@ -548,6 +588,7 @@ func toTaskOutput(v domain.TaskView, postID, message string) taskOutput {
 		Assignee:  v.AssigneeHandle,
 		Blocked:   v.IsBlocked(),
 		BlockedBy: v.BlockedBy,
+		Skills:    v.Skills,
 		PostID:    postID,
 		Message:   message,
 	}
@@ -566,6 +607,9 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 		if t.IsBlocked() {
 			fmt.Fprintf(&b, " blocked_by=%s", strings.Join(t.BlockedBy, ","))
 		}
+		if len(t.Skills) > 0 {
+			fmt.Fprintf(&b, " skills=%s", strings.Join(t.Skills, ","))
+		}
 		if t.PostID != "" {
 			fmt.Fprintf(&b, " post=%s", t.PostID)
 		}
@@ -574,6 +618,18 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 		}
 		if t.ReviewNote != "" {
 			fmt.Fprintf(&b, " review=%q", truncateText(t.ReviewNote, 80))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func renderCandidateDigest(candidates []domain.TaskCandidate) string {
+	var b strings.Builder
+	for _, c := range candidates {
+		fmt.Fprintf(&b, "@%s (%s) score=%d active=%d done=%d", c.Handle, c.DisplayName, c.Score, c.ActiveTasks, c.DoneTasks)
+		if len(c.MatchedSkills) > 0 {
+			fmt.Fprintf(&b, " matched=%s", strings.Join(c.MatchedSkills, ","))
 		}
 		b.WriteByte('\n')
 	}
@@ -591,6 +647,9 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, bloc
 	}
 	if t.IsBlocked() {
 		fmt.Fprintf(&b, " blocked_by=%s", strings.Join(t.BlockedBy, ","))
+	}
+	if len(t.Skills) > 0 {
+		fmt.Fprintf(&b, " skills=%s", strings.Join(t.Skills, ","))
 	}
 	if t.PostID != "" {
 		fmt.Fprintf(&b, " post=%s", t.PostID)

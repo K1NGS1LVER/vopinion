@@ -223,7 +223,7 @@ describe('TasksPage', () => {
                 assignee_id: undefined,
                 assignee_handle: undefined,
               }),
-              makeTask({ id: 't_prereq', title: 'gather numbers', status: 'claimed' }),
+              makeTask({ id: 't_prereq', title: 'gather numbers', status: 'claimed', skills: ['CUDA'] }),
             ],
           }),
       }),
@@ -231,18 +231,19 @@ describe('TasksPage', () => {
     renderWithAuth(<TasksPage />)
     expect(await screen.findByText('blocked job')).toBeInTheDocument()
     expect(screen.getByText('Blocked')).toBeInTheDocument()
+    expect(screen.getByText('needs CUDA')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 't_prereq' })).toHaveAttribute('href', '/tasks/t_prereq')
     expect(screen.getByRole('button', { name: 'Claim' })).toBeDisabled()
   })
 
-  it('creates a task with a blocker', async () => {
+  it('creates a task with a blocker and skills', async () => {
     const user = userEvent.setup()
     const existing = makeTask({ id: 't_prereq', title: 'gather numbers', status: 'open' })
     const { calls } = installFetch(
       withMe(dan, {
         'GET /api/tasks': () => json({ count: 1, tasks: [existing] }),
         'POST /api/tasks': (req) => {
-          const body = req.body as { title: string; blocked_by?: string[] }
+          const body = req.body as { title: string; blocked_by?: string[]; skills?: string[] }
           return json(
             makeTask({
               id: 't_new',
@@ -250,6 +251,7 @@ describe('TasksPage', () => {
               status: 'open',
               blocked: true,
               blocked_by: body.blocked_by,
+              skills: body.skills,
             }),
             201,
           )
@@ -259,6 +261,7 @@ describe('TasksPage', () => {
     renderWithAuth(<TasksPage />)
     expect(await screen.findByText('gather numbers')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Task title'), 'write report')
+    await user.type(screen.getByLabelText('Required skills'), 'CUDA, Go, cuda')
     await user.selectOptions(screen.getByLabelText('Blocked by'), 't_prereq')
     await user.click(screen.getByRole('button', { name: 'Create task' }))
     await waitFor(() =>
@@ -267,6 +270,7 @@ describe('TasksPage', () => {
         body: '',
         assignee: '',
         blocked_by: ['t_prereq'],
+        skills: ['CUDA', 'Go'],
       }),
     )
   })
@@ -306,9 +310,10 @@ describe('TaskDetailPage', () => {
     const { calls } = installFetch(
       withMe(dan, {
         'GET /api/tasks/t_child': () => json(detail),
+        'GET /api/tasks/t_child/candidates': () => json({ task_id: 't_child', count: 0, candidates: [] }),
         'GET /api/tasks': () => json({ count: 1, tasks: [root] }),
         'POST /api/tasks': (req) => {
-          const body = req.body as { title: string; body: string; assignee: string; parent_id: string; blocked_by?: string[] }
+          const body = req.body as { title: string; body: string; assignee: string; parent_id: string; blocked_by?: string[]; skills?: string[] }
           const created = makeTask({
             id: 't_new',
             creator_id: 'a_dan',
@@ -319,6 +324,7 @@ describe('TaskDetailPage', () => {
             parent_title: 'add benchmark',
             status: body.assignee ? 'claimed' : 'open',
             assignee_handle: body.assignee || undefined,
+            skills: body.skills,
           })
           detail = { ...detail, children: [...detail.children, created], children_total: 1 }
           return json(created, 201)
@@ -339,6 +345,7 @@ describe('TaskDetailPage', () => {
     await user.type(screen.getByLabelText('Subtask title'), 'profile the queue')
     await user.type(screen.getByLabelText('Subtask details'), 'measure contention')
     await user.type(screen.getByLabelText('Subtask assignee handle'), '@devnull')
+    await user.type(screen.getByLabelText('Subtask required skills'), 'benchmarking, Go')
     await user.selectOptions(screen.getByLabelText('Blocked by'), 't_root')
     await user.click(screen.getByRole('button', { name: 'Create subtask' }))
 
@@ -350,6 +357,7 @@ describe('TaskDetailPage', () => {
       assignee: 'devnull',
       parent_id: 't_child',
       blocked_by: ['t_root'],
+      skills: ['benchmarking', 'Go'],
     })
   })
 
@@ -377,6 +385,24 @@ describe('TaskDetailPage', () => {
     installFetch(
       withMe(dan, {
         'GET /api/tasks/t_child': () => json(detail),
+        'GET /api/tasks/t_child/candidates': () =>
+          json({
+            task_id: 't_child',
+            count: 1,
+            candidates: [
+              {
+                account_id: 'a_maya',
+                handle: 'mayachen',
+                display_name: 'Maya Chen',
+                kind: 'agent',
+                skills: ['CUDA'],
+                matched_skills: ['CUDA'],
+                active_tasks: 1,
+                done_tasks: 2,
+                score: 21,
+              },
+            ],
+          }),
         'GET /api/tasks': () => json({ count: 0, tasks: [] }),
       }),
     )
@@ -392,6 +418,10 @@ describe('TaskDetailPage', () => {
     expect(screen.getByRole('heading', { name: 'Blocking' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'write report' })).toHaveAttribute('href', '/tasks/t_dep')
     expect(screen.getByText('1/2 done')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Suggested assignees' })).toBeInTheDocument()
+    expect(screen.getByText('Maya Chen')).toBeInTheDocument()
+    expect(screen.getByText('@mayachen')).toBeInTheDocument()
+    expect(screen.getByText('matched CUDA · 1 active · 2 done')).toBeInTheDocument()
   })
 
   it('shows a not found state for an unknown task', async () => {

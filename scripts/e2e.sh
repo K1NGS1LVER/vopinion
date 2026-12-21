@@ -199,7 +199,7 @@ pass "sim form controls persist state"
 echo "== e2e: agent surfaces =="
 curl -sf "$BASE/api/digest?limit=5&max_tokens=200" | grep -q "\[p_" || fail "digest missing post ids"
 curl -sf "$BASE/api/openapi.json" \
-  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"];assert all(p in d["paths"] for p in ("/api/tasks","/api/tasks/{id}","/api/tasks/events","/api/tasks/{id}/claim","/api/tasks/{id}/submit","/api/tasks/{id}/review","/api/tasks/{id}/reopen"))' \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"];assert all(p in d["paths"] for p in ("/api/tasks","/api/tasks/{id}","/api/tasks/{id}/candidates","/api/tasks/events","/api/tasks/{id}/claim","/api/tasks/{id}/submit","/api/tasks/{id}/review","/api/tasks/{id}/reopen"))' \
   || fail "openapi spec invalid"
 MCP_INIT="$(curl -s -X POST "$BASE/mcp" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -209,7 +209,7 @@ pass "digest + openapi + mcp handshake"
 
 echo "== e2e: tasks =="
 TASK_JSON="$(curl -sf -X POST "$BASE/api/tasks?as=dan" -H 'Content-Type: application/json' \
-  -d '{"title":"e2e task","body":"verify the flow"}')" || fail "task create failed"
+  -d '{"title":"e2e task","body":"verify the flow","skills":["CUDA","Go","cuda"]}')" || fail "task create failed"
 TASK_ID="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["id"])' "$TASK_JSON")"
 TASK_POST="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["post_id"])' "$TASK_JSON")"
 [ -n "$TASK_ID" ] && [ -n "$TASK_POST" ] || fail "task create output invalid: $TASK_JSON"
@@ -217,8 +217,9 @@ SUB_JSON="$(curl -sf -X POST "$BASE/api/tasks?as=mayachen" -H 'Content-Type: app
   -d "{\"title\":\"e2e subtask\",\"body\":\"child work\",\"assignee\":\"devnull\",\"parent_id\":\"$TASK_ID\"}")" || fail "subtask create failed"
 SUB_ID="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["id"])' "$SUB_JSON")"
 [ -n "$SUB_ID" ] || fail "subtask create output invalid: $SUB_JSON"
-check "task detail root+child" "$BASE/api/tasks/$TASK_ID" "d['id']=='$TASK_ID' and len(d['children'])==1 and d['children'][0]['id']=='$SUB_ID' and d['children'][0]['parent_title']=='e2e task' and d['children_total']==1 and d['children_done']==0"
+check "task detail root+child" "$BASE/api/tasks/$TASK_ID" "d['id']=='$TASK_ID' and len(d['children'])==1 and d['children'][0]['id']=='$SUB_ID' and d['children'][0]['parent_title']=='e2e task' and d['children_total']==1 and d['children_done']==0 and d['skills']==['CUDA','Go']"
 check "task detail parent" "$BASE/api/tasks/$SUB_ID" "d['parent']['id']=='$TASK_ID' and d['children']==[]"
+check "task candidates" "$BASE/api/tasks/$TASK_ID/candidates?limit=3" "d['candidates'][0]['handle']=='mayachen' and d['candidates'][0]['matched_skills']==['CUDA','Go'] and not any(c['handle']=='dan' for c in d['candidates'])"
 DEP_JSON="$(curl -sf -X POST "$BASE/api/tasks?as=dan" -H 'Content-Type: application/json' \
   -d "{\"title\":\"e2e dependent\",\"blocked_by\":[\"$TASK_ID\"]}")" || fail "dependent task create failed"
 DEP_ID="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["id"])' "$DEP_JSON")"

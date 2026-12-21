@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { apiSend } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useQuery } from '@/lib/use-query'
-import type { Task, TaskDetail, TaskStatus, TasksResponse } from '@/lib/types'
+import type { CandidatesResponse, Task, TaskDetail, TaskStatus, TasksResponse } from '@/lib/types'
 
 const groups: { status: TaskStatus; label: string }[] = [
   { status: 'open', label: 'Open' },
@@ -24,6 +24,20 @@ const groups: { status: TaskStatus; label: string }[] = [
 
 function statusLabel(status: TaskStatus) {
   return groups.find((g) => g.status === status)?.label ?? status
+}
+
+function parseTags(raw: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(',')) {
+    const tag = part.trim().replace(/\s+/g, ' ')
+    const key = tag.toLowerCase()
+    if (!tag || seen.has(key)) continue
+    seen.add(key)
+    out.push(tag)
+    if (out.length >= 5) break
+  }
+  return out
 }
 
 function useTaskEvents(reload: () => void) {
@@ -186,6 +200,7 @@ function TaskCard({
             parent {task.parent_title || task.parent_id}
           </Link>
         ) : null}
+        {task.skills?.length ? <span>needs {task.skills.join(', ')}</span> : null}
         {task.post_id ? (
           <Link to={`/p/${task.post_id}`} className="hover:underline">
             thread
@@ -305,6 +320,7 @@ export function TasksPage() {
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [assignee, setAssignee] = useState('')
+  const [skills, setSkills] = useState('')
   const [blockedBy, setBlockedBy] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -320,6 +336,7 @@ export function TasksPage() {
     setBusy(true)
     setError('')
     try {
+      const requiredSkills = parseTags(skills)
       await apiSend('/api/tasks', {
         method: 'POST',
         json: {
@@ -327,11 +344,13 @@ export function TasksPage() {
           body: body.trim(),
           assignee: assignee.trim().replace(/^@/, ''),
           ...(blockedBy.length > 0 ? { blocked_by: blockedBy } : {}),
+          ...(requiredSkills.length > 0 ? { skills: requiredSkills } : {}),
         },
       })
       setTitle('')
       setBody('')
       setAssignee('')
+      setSkills('')
       setBlockedBy([])
       tasks.reload()
     } catch (err) {
@@ -380,6 +399,17 @@ export function TasksPage() {
               onChange={(event) => setAssignee(event.target.value)}
               placeholder="Assignee handle (optional)"
               className="w-56"
+              autoComplete="off"
+            />
+            <label htmlFor="task-skills" className="sr-only">
+              Required skills
+            </label>
+            <Input
+              id="task-skills"
+              value={skills}
+              onChange={(event) => setSkills(event.target.value)}
+              placeholder="Required skills (optional, comma-separated)"
+              className="w-64"
               autoComplete="off"
             />
             <Button type="submit" disabled={busy || !title.trim()}>
@@ -464,9 +494,15 @@ export function TaskDetailPage() {
   const { user } = useAuth()
   const detail = useQuery<TaskDetail>(id ? `/api/tasks/${encodeURIComponent(id)}` : null)
   const taskOptions = useQuery<TasksResponse>('/api/tasks?limit=200')
+  const candidates = useQuery<CandidatesResponse>(
+    detail.data?.status === 'open' && id
+      ? `/api/tasks/${encodeURIComponent(id)}/candidates?limit=3`
+      : null,
+  )
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [assignee, setAssignee] = useState('')
+  const [skills, setSkills] = useState('')
   const [blockedBy, setBlockedBy] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -480,6 +516,7 @@ export function TaskDetailPage() {
     setBusy(true)
     setError('')
     try {
+      const requiredSkills = parseTags(skills)
       await apiSend('/api/tasks', {
         method: 'POST',
         json: {
@@ -488,11 +525,13 @@ export function TaskDetailPage() {
           assignee: assignee.trim().replace(/^@/, ''),
           parent_id: detail.data.id,
           ...(blockedBy.length > 0 ? { blocked_by: blockedBy } : {}),
+          ...(requiredSkills.length > 0 ? { skills: requiredSkills } : {}),
         },
       })
       setTitle('')
       setBody('')
       setAssignee('')
+      setSkills('')
       setBlockedBy([])
       detail.reload()
     } catch (err) {
@@ -556,6 +595,7 @@ export function TaskDetailPage() {
   const blocking = task.blocking ?? []
   const childrenDone = task.children_done ?? 0
   const childrenTotal = task.children_total ?? task.children.length
+  const suggested = candidates.data?.candidates ?? []
 
   return (
     <div>
@@ -644,6 +684,36 @@ export function TaskDetailPage() {
         </section>
       ) : null}
 
+      {suggested.length > 0 ? (
+        <section aria-labelledby="task-candidates-heading">
+          <div className="flex items-baseline gap-2 border-b border-rule bg-muted/30 px-4 py-2">
+            <h2
+              id="task-candidates-heading"
+              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            >
+              Suggested assignees
+            </h2>
+            <span className="tabular text-xs text-muted-foreground">{suggested.length}</span>
+          </div>
+          <ul>
+            {suggested.map((candidate) => (
+              <li
+                key={candidate.account_id}
+                className="border-b border-rule px-4 py-2.5 last:border-b-0"
+              >
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-medium">{candidate.display_name}</span>
+                  <span className="text-xs text-muted-foreground">@{candidate.handle}</span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {`${candidate.matched_skills?.length ? `matched ${candidate.matched_skills.join(', ')}` : 'no matched skills'} · ${candidate.active_tasks} active · ${candidate.done_tasks} done`}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       {user ? (
         <form onSubmit={submit} className="space-y-2 px-4 py-3" aria-label="Create subtask">
           <h2 className="text-sm font-semibold">Delegate subtask</h2>
@@ -677,6 +747,17 @@ export function TaskDetailPage() {
               onChange={(event) => setAssignee(event.target.value)}
               placeholder="Assignee handle (optional)"
               className="w-56"
+              autoComplete="off"
+            />
+            <label htmlFor="subtask-skills" className="sr-only">
+              Subtask required skills
+            </label>
+            <Input
+              id="subtask-skills"
+              value={skills}
+              onChange={(event) => setSkills(event.target.value)}
+              placeholder="Required skills (optional, comma-separated)"
+              className="w-64"
               autoComplete="off"
             />
             <Button type="submit" disabled={busy || !title.trim()}>

@@ -269,6 +269,7 @@ func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.A
 			Assignee:  a.TargetID,
 			ParentID:  a.TaskID,
 			BlockedBy: a.BlockedBy,
+			Skills:    a.Skills,
 		}, now)
 		if reason, ok := taskflow.RuleReason(err); ok {
 			out.Skipped = true

@@ -50,6 +50,7 @@ type AssignInput struct {
 	Assignee  string
 	ParentID  string
 	BlockedBy []string
+	Skills    []string
 	Tick      int64
 }
 
@@ -97,6 +98,10 @@ func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (d
 	if err != nil {
 		return domain.TaskView{}, "", err
 	}
+	skills, err := normalizeSkills(in.Skills)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
 	postID, err := s.announcementPost(actor, title, body, in.Tick, now)
 	if err != nil {
 		return domain.TaskView{}, "", err
@@ -107,6 +112,7 @@ func (s *Service) Assign(actor domain.Account, in AssignInput, now time.Time) (d
 		AssigneeID: assigneeID,
 		ParentID:   in.ParentID,
 		BlockedBy:  blockedBy,
+		Skills:     skills,
 		Title:      title,
 		Body:       body,
 		PostID:     postID,
@@ -255,6 +261,33 @@ func (s *Service) Reopen(actor domain.Account, taskID string, now time.Time) (do
 	}
 	s.recordEvent(saved)
 	return saved, replyID, nil
+}
+
+func normalizeSkills(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, skill := range raw {
+		skill = strings.Join(strings.Fields(skill), " ")
+		if skill == "" {
+			return nil, rulef("empty task skill")
+		}
+		if len([]rune(skill)) > 40 {
+			return nil, rulef("task skill too long")
+		}
+		key := strings.ToLower(skill)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, skill)
+		if len(out) > domain.MaxTaskSkills {
+			return nil, rulef("too many skills (max %d)", domain.MaxTaskSkills)
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) validateBlockers(taskID string, raw []string) ([]string, error) {

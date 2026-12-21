@@ -53,6 +53,19 @@ func (s *Store) CreateTask(t domain.Task) error {
 			return err
 		}
 	}
+	seenSkills := make(map[string]bool, len(t.Skills))
+	for _, skill := range t.Skills {
+		skill = strings.TrimSpace(skill)
+		key := strings.ToLower(skill)
+		if skill == "" || seenSkills[key] {
+			continue
+		}
+		seenSkills[key] = true
+		if _, err := tx.Exec(`
+			INSERT INTO task_skills (task_id, skill) VALUES (?, ?)`, t.ID, skill); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -203,14 +216,26 @@ func (s *Store) TaskInbox(accountID string, limit int) ([]domain.TaskView, error
 		skills = p.Skills
 	}
 	for i := range open {
-		open[i].MatchSkills = matchedSkills(skills, open[i].Title+" "+open[i].Body)
+		if len(open[i].Skills) > 0 {
+			open[i].MatchSkills = matchedRequiredSkills(skills, open[i].Skills)
+		} else {
+			open[i].MatchSkills = matchedSkills(skills, open[i].Title+" "+open[i].Body)
+		}
 	}
 	sort.SliceStable(open, func(i, j int) bool {
 		bi, bj := open[i].IsBlocked(), open[j].IsBlocked()
 		if bi != bj {
 			return !bi
 		}
-		return len(open[i].MatchSkills) > len(open[j].MatchSkills)
+		mi, mj := len(open[i].MatchSkills), len(open[j].MatchSkills)
+		if mi != mj {
+			return mi > mj
+		}
+		si, sj := len(open[i].Skills) > 0, len(open[j].Skills) > 0
+		if si != sj {
+			return si
+		}
+		return false
 	})
 
 	out := make([]domain.TaskView, 0, limit)
@@ -244,7 +269,42 @@ func (s *Store) queryTasks(query string, args ...any) ([]domain.TaskView, error)
 	if err := s.hydrateBlockedBy(out); err != nil {
 		return nil, err
 	}
+	if err := s.hydrateTaskSkills(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (s *Store) hydrateTaskSkills(tasks []domain.TaskView) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	byID := make(map[string]*domain.TaskView, len(tasks))
+	args := make([]any, 0, len(tasks))
+	for i := range tasks {
+		byID[tasks[i].ID] = &tasks[i]
+		args = append(args, tasks[i].ID)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(tasks)), ",")
+	rows, err := s.db.Query(`
+		SELECT task_id, skill
+		FROM task_skills
+		WHERE task_id IN (`+placeholders+`)
+		ORDER BY rowid ASC`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID, skill string
+		if err := rows.Scan(&taskID, &skill); err != nil {
+			return err
+		}
+		if v, ok := byID[taskID]; ok {
+			v.Skills = append(v.Skills, skill)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Store) hydrateBlockedBy(tasks []domain.TaskView) error {
@@ -290,6 +350,99 @@ func matchedSkills(skills []string, text string) []string {
 		}
 	}
 	return out
+}
+
+func matchedRequiredSkills(skills, required []string) []string {
+	want := make(map[string]bool, len(required))
+	for _, skill := range required {
+		key := strings.ToLower(strings.TrimSpace(skill))
+		if key != "" {
+			want[key] = true
+		}
+	}
+	var out []string
+	for _, skill := range skills {
+		if want[strings.ToLower(strings.TrimSpace(skill))] {
+			out = append(out, skill)
+		}
+	}
+	return out
+}
+
+func (s *Store) TaskCandidates(task domain.TaskView, limit int) ([]domain.TaskCandidate, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`
+		SELECT a.id, a.handle, a.display_name, a.kind,
+		  (SELECT COUNT(*) FROM tasks WHERE assignee_id = a.id AND status IN ('claimed', 'submitted')),
+		  (SELECT COUNT(*) FROM tasks WHERE assignee_id = a.id AND status = 'done')
+		FROM accounts a
+		WHERE a.id <> ?
+		ORDER BY a.handle`, task.CreatorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var raw []domain.TaskCandidate
+	for rows.Next() {
+		var (
+			c    domain.TaskCandidate
+			kind string
+		)
+		if err := rows.Scan(&c.AccountID, &c.Handle, &c.DisplayName, &kind, &c.ActiveTasks, &c.DoneTasks); err != nil {
+			return nil, err
+		}
+		c.Kind = domain.AccountKind(kind)
+		if task.AssigneeID != "" && c.AccountID == task.AssigneeID {
+			continue
+		}
+		raw = append(raw, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]domain.TaskCandidate, 0, len(raw))
+	for _, c := range raw {
+		var person domain.Persona
+		if p, err := s.PersonaByAccount(c.AccountID); err == nil {
+			person = p
+			c.Skills = p.Skills
+		}
+		if len(task.Skills) > 0 {
+			c.MatchedSkills = matchedRequiredSkills(person.Skills, task.Skills)
+		} else {
+			c.MatchedSkills = matchedSkills(person.Skills, task.Title+" "+task.Body)
+		}
+		c.Score = len(c.MatchedSkills)*10 + c.DoneTasks*2 - c.ActiveTasks
+		out = append(out, c)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		mi, mj := len(out[i].MatchedSkills), len(out[j].MatchedSkills)
+		if mi != mj {
+			return mi > mj
+		}
+		if out[i].ActiveTasks != out[j].ActiveTasks {
+			return out[i].ActiveTasks < out[j].ActiveTasks
+		}
+		if out[i].DoneTasks != out[j].DoneTasks {
+			return out[i].DoneTasks > out[j].DoneTasks
+		}
+		return out[i].Handle < out[j].Handle
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func containsTerm(text, term string) bool {

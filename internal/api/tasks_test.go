@@ -20,6 +20,7 @@ type tasksResp struct {
 		Status         string   `json:"status"`
 		Blocked        bool     `json:"blocked"`
 		BlockedBy      []string `json:"blocked_by"`
+		Skills         []string `json:"skills"`
 		ParentID       string   `json:"parent_id"`
 		ParentTitle    string   `json:"parent_title"`
 		PostID         string   `json:"post_id"`
@@ -412,6 +413,85 @@ func TestTaskDependenciesUnblock(t *testing.T) {
 		`{"text":"report written"}`)
 	if status != http.StatusOK {
 		t.Fatalf("submit unblocked status = %d body=%s", status, body)
+	}
+}
+
+func TestTaskSkillsAndCandidatesAPI(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, body := send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"optimize kernels","body":"p99 latency","skills":["CUDA","Go","cuda"]}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", status, body)
+	}
+	var created struct {
+		ID     string   `json:"id"`
+		Skills []string `json:"skills"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if len(created.Skills) != 2 || created.Skills[0] != "CUDA" || created.Skills[1] != "Go" {
+		t.Fatalf("created skills = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"too skilled","skills":["1","2","3","4","5","6"]}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "too many skills") {
+		t.Fatalf("too many skills status = %d body=%s", status, body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks?status=open")
+	if status != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", status, body)
+	}
+	var listed tasksResp
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if listed.Count != 1 || len(listed.Tasks[0].Skills) != 2 || listed.Tasks[0].Skills[0] != "CUDA" {
+		t.Fatalf("listed tasks = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+created.ID+"/candidates?limit=3")
+	if status != http.StatusOK {
+		t.Fatalf("candidates status = %d body=%s", status, body)
+	}
+	var candidates struct {
+		TaskID string `json:"task_id"`
+		Count  int    `json:"count"`
+		List   []struct {
+			AccountID     string   `json:"account_id"`
+			Handle        string   `json:"handle"`
+			DisplayName   string   `json:"display_name"`
+			MatchedSkills []string `json:"matched_skills"`
+			ActiveTasks   int      `json:"active_tasks"`
+			DoneTasks     int      `json:"done_tasks"`
+			Score         int      `json:"score"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(body, &candidates); err != nil {
+		t.Fatalf("decode candidates: %v", err)
+	}
+	if candidates.TaskID != created.ID || candidates.Count == 0 || len(candidates.List) != candidates.Count {
+		t.Fatalf("candidates response = %s", body)
+	}
+	top := candidates.List[0]
+	if top.Handle != "mayachen" || len(top.MatchedSkills) != 2 || top.MatchedSkills[0] != "CUDA" || top.MatchedSkills[1] != "Go" {
+		t.Fatalf("top candidate = %+v", top)
+	}
+	if top.ActiveTasks != 0 || top.DoneTasks != 0 || top.Score != 20 {
+		t.Fatalf("top candidate stats = %+v", top)
+	}
+	for _, c := range candidates.List {
+		if c.Handle == "dan" {
+			t.Fatalf("creator listed as candidate: %s", body)
+		}
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/t_missing/candidates")
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown candidates status = %d body=%s", status, body)
 	}
 }
 

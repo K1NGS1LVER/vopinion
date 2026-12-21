@@ -329,3 +329,73 @@ func TestTaskStatsCountsDependencyViolations(t *testing.T) {
 		t.Fatalf("stats = %+v", stats)
 	}
 }
+
+func TestTaskSkillsAndCandidates(t *testing.T) {
+	st := openTest(t)
+	if err := Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	now := time.Now()
+	cu := domain.Task{
+		ID:        "t_cuda",
+		CreatorID: dan.ID,
+		Title:     "optimize kernels",
+		Skills:    []string{"CUDA", "cuda", " Go "},
+		Status:    domain.TaskOpen,
+		CreatedAt: now,
+	}
+	if err := st.CreateTask(cu); err != nil {
+		t.Fatalf("create cuda task: %v", err)
+	}
+	other := domain.Task{
+		ID:        "t_other",
+		CreatorID: dan.ID,
+		Title:     "write a haiku",
+		Status:    domain.TaskOpen,
+		CreatedAt: now.Add(time.Second),
+	}
+	if err := st.CreateTask(other); err != nil {
+		t.Fatalf("create other task: %v", err)
+	}
+	got, err := st.TaskByID(cu.ID)
+	if err != nil {
+		t.Fatalf("by id: %v", err)
+	}
+	if len(got.Skills) != 2 || got.Skills[0] != "CUDA" || got.Skills[1] != "Go" {
+		t.Fatalf("skills = %v", got.Skills)
+	}
+	inbox, err := st.TaskInbox(maya.ID, 10)
+	if err != nil {
+		t.Fatalf("inbox: %v", err)
+	}
+	if len(inbox) != 2 || inbox[0].ID != cu.ID || inbox[1].ID != other.ID {
+		t.Fatalf("inbox order = %+v", inbox)
+	}
+	if len(inbox[0].MatchSkills) != 2 || inbox[0].MatchSkills[0] != "CUDA" || inbox[0].MatchSkills[1] != "Go" {
+		t.Fatalf("match skills = %v", inbox[0].MatchSkills)
+	}
+
+	candidates, err := st.TaskCandidates(got, 5)
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) == 0 || candidates[0].Handle != "mayachen" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if len(candidates[0].MatchedSkills) != 2 || candidates[0].MatchedSkills[0] != "CUDA" || candidates[0].MatchedSkills[1] != "Go" {
+		t.Fatalf("candidate matches = %v", candidates[0].MatchedSkills)
+	}
+	for _, c := range candidates {
+		if c.AccountID == dan.ID {
+			t.Fatal("creator should not be a candidate")
+		}
+	}
+}

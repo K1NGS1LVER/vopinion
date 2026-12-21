@@ -402,6 +402,9 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 	if t.AssigneeHandle != "" {
 		meta += " → @" + t.AssigneeHandle
 	}
+	if len(t.Skills) > 0 {
+		meta += " · needs " + strings.Join(t.Skills, ", ")
+	}
 	if !t.UpdatedAt.IsZero() {
 		meta += " · " + age(t.UpdatedAt)
 	}

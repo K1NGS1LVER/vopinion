@@ -55,6 +55,7 @@ type Task struct {
 	Status         string    `json:"status"`
 	Blocked        bool      `json:"blocked"`
 	BlockedBy      []string  `json:"blocked_by"`
+	Skills         []string  `json:"skills"`
 	Result         string    `json:"result"`
 	ReviewNote     string    `json:"review_note"`
 	Tick           int64     `json:"tick"`

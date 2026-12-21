@@ -178,6 +178,7 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		CreatorID: maya.ID,
 		Title:     "summarize incident",
 		Body:      "CUDA logs",
+		Skills:    []string{"CUDA"},
 		Status:    domain.TaskOpen,
 		CreatedAt: now,
 	}
@@ -211,7 +212,7 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 	}
 	prompt := fc.lastReq.Messages[len(fc.lastReq.Messages)-1].Content
 	for _, want := range []string{
-		`[t_inbox] "summarize incident" status=open by @mayachen ready matches=CUDA`,
+		`[t_inbox] "summarize incident" status=open by @mayachen skills=CUDA ready matches=CUDA`,
 		`parent="ship latency fix" (t_parent)`,
 		"blocked_by=t_inbox",
 		"ASSIGN_TASK",
@@ -223,6 +224,27 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestAssignTaskSkills(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","title":"CUDA audit","skills":["CUDA","Go","cuda"]}]}`,
+	}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("assign applied = %+v", res.Applied)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	if len(tasks[0].Skills) != 2 || tasks[0].Skills[0] != "CUDA" || tasks[0].Skills[1] != "Go" {
+		t.Fatalf("task skills = %v", tasks[0].Skills)
 	}
 }
 

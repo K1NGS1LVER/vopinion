@@ -257,4 +257,29 @@ func TestTaskDependenciesBlockAndUnblock(t *testing.T) {
 	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != fmt.Sprintf("too many blockers (max %d)", domain.MaxTaskBlockers) {
 		t.Fatalf("too many blockers err = %v", err)
 	}
+
+	skilled, _, err := flow.Assign(dan, taskflow.AssignInput{
+		Title:  "kernel work",
+		Skills: []string{" CUDA ", "cuda", "Go"},
+	}, now)
+	if err != nil {
+		t.Fatalf("assign skilled: %v", err)
+	}
+	if len(skilled.Skills) != 2 || skilled.Skills[0] != "CUDA" || skilled.Skills[1] != "Go" {
+		t.Fatalf("normalized skills = %v", skilled.Skills)
+	}
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "blank skill", Skills: []string{" "}}, now); err == nil {
+		t.Fatal("empty skill should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "empty task skill" {
+		t.Fatalf("empty skill err = %v", err)
+	}
+	tooMany := make([]string, 0, domain.MaxTaskSkills+1)
+	for i := 0; i <= domain.MaxTaskSkills; i++ {
+		tooMany = append(tooMany, fmt.Sprintf("skill%d", i))
+	}
+	if _, _, err := flow.Assign(maya, taskflow.AssignInput{Title: "too skilled", Skills: tooMany}, now); err == nil {
+		t.Fatal("too many skills should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != fmt.Sprintf("too many skills (max %d)", domain.MaxTaskSkills) {
+		t.Fatalf("too many skills err = %v", err)
+	}
 }
