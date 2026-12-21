@@ -19,21 +19,23 @@ const (
 )
 
 type Task struct {
-	ID         string
-	CreatorID  string
-	AssigneeID string
-	ParentID   string
-	BlockedBy  []string
-	Skills     []string
-	Title      string
-	Body       string
-	PostID     string
-	Status     TaskStatus
-	Result     string
-	ReviewNote string
-	Tick       int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID            string
+	CreatorID     string
+	AssigneeID    string
+	ParentID      string
+	BlockedBy     []string
+	Skills        []string
+	Title         string
+	Body          string
+	PostID        string
+	Status        TaskStatus
+	Result        string
+	ArtifactURL   string
+	ArtifactLabel string
+	ReviewNote    string
+	Tick          int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type TaskView struct {

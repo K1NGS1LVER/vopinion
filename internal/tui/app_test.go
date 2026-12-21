@@ -417,7 +417,7 @@ func TestTasksViewAndActions(t *testing.T) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`{"count":3,"tasks":[
 				{"id":"t_open","title":"open job","body":"details","skills":["CUDA"],"status":"open","creator_handle":"mayachen","updated_at":"2026-12-20T10:00:00Z"},
-				{"id":"t_mine","title":"my job","body":"details","status":"claimed","creator_handle":"mayachen","assignee_handle":"dan","parent_id":"t_open","parent_title":"open job","updated_at":"2026-12-20T10:00:00Z"},
+				{"id":"t_mine","title":"my job","body":"details","status":"claimed","creator_handle":"mayachen","assignee_handle":"dan","parent_id":"t_open","parent_title":"open job","artifact_url":"https://example.com/report","artifact_label":"Report","updated_at":"2026-12-20T10:00:00Z"},
 				{"id":"t_blocked","title":"blocked job","body":"details","status":"open","creator_handle":"mayachen","blocked":true,"blocked_by":["t_open"],"updated_at":"2026-12-20T10:00:00Z"}
 			]}`))
 			return
@@ -449,7 +449,7 @@ func TestTasksViewAndActions(t *testing.T) {
 		t.Fatal("unexpected command after tasks load")
 	}
 	out := stripANSI(m.render())
-	for _, want := range []string{"Tasks", "open job", "OPEN", "my job", "CLAIMED", "@mayachen", "→ @dan", "needs CUDA", "parent: open job (t_open)", "blocked job", "BLOCKED", "blocked_by: t_open"} {
+	for _, want := range []string{"Tasks", "open job", "OPEN", "my job", "CLAIMED", "@mayachen", "→ @dan", "needs CUDA", "artifact: Report (https://example.com/report)", "parent: open job (t_open)", "blocked job", "BLOCKED", "blocked_by: t_open"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("tasks view missing %q:\n%s", want, out)
 		}

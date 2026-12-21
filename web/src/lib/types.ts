@@ -124,6 +124,8 @@ export interface Task {
   skills?: string[]
   bid_count?: number
   result?: string
+  artifact_url?: string
+  artifact_label?: string
   review_note?: string
   tick: number
   created_at: string

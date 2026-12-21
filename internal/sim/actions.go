@@ -328,7 +328,7 @@ func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.A
 		return out, nil
 
 	case domain.ActionSubmitTask:
-		view, replyID, err := d.taskFlow().Submit(agent, a.TaskID, a.Text, now)
+		view, replyID, err := d.taskFlow().SubmitDeliverable(agent, a.TaskID, a.Text, a.ArtifactURL, a.ArtifactLabel, now)
 		if reason, ok := taskflow.RuleReason(err); ok {
 			out.Skipped = true
 			out.Reason = reason

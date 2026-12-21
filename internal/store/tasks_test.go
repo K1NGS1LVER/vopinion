@@ -454,3 +454,40 @@ func TestTaskBidsAndNotifications(t *testing.T) {
 		t.Fatalf("awarded task = %+v err=%v", got, err)
 	}
 }
+
+func TestTaskArtifactsStore(t *testing.T) {
+	st := openTest(t)
+	if err := Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	now := time.Now()
+	task := domain.Task{ID: "t_art", CreatorID: maya.ID, Title: "report", Status: domain.TaskClaimed, AssigneeID: maya.ID, CreatedAt: now}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := st.SaveTaskArtifact(task.ID, "https://example.com/report", "report", now); err != nil {
+		t.Fatalf("save artifact: %v", err)
+	}
+	got, err := st.TaskByID(task.ID)
+	if err != nil || got.ArtifactURL != "https://example.com/report" || got.ArtifactLabel != "report" {
+		t.Fatalf("artifact task = %+v err=%v", got, err)
+	}
+	if err := st.SaveTaskArtifact(task.ID, "https://example.com/final", "final", now.Add(time.Second)); err != nil {
+		t.Fatalf("update artifact: %v", err)
+	}
+	got, err = st.TaskByID(task.ID)
+	if err != nil || got.ArtifactURL != "https://example.com/final" || got.ArtifactLabel != "final" {
+		t.Fatalf("updated artifact task = %+v err=%v", got, err)
+	}
+	if err := st.DeleteTaskArtifact(task.ID); err != nil {
+		t.Fatalf("delete artifact: %v", err)
+	}
+	got, err = st.TaskByID(task.ID)
+	if err != nil || got.ArtifactURL != "" || got.ArtifactLabel != "" {
+		t.Fatalf("cleared artifact task = %+v err=%v", got, err)
+	}
+}

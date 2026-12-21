@@ -876,3 +876,91 @@ func TestTaskBidAndAwardTools(t *testing.T) {
 		t.Fatalf("awarded digest = %q", digest)
 	}
 }
+
+func TestTaskArtifactTools(t *testing.T) {
+	st := seedStore(t)
+	dan := connect(t, st, "dan")
+	maya := connect(t, st, "mayachen")
+
+	res, err := dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "audit p99", "assignee": "mayachen"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("assign: %v %v", err, res)
+	}
+	taskID, _ := structured(t, res)["id"].(string)
+	if taskID == "" {
+		t.Fatalf("assign output = %v", structured(t, res))
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "submit_task",
+		Arguments: map[string]any{
+			"task_id":      taskID,
+			"text":         "done",
+			"artifact_url": "javascript:alert(1)",
+		},
+	})
+	if err != nil {
+		t.Fatalf("bad artifact submit call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "invalid artifact_url") {
+		t.Fatalf("bad artifact submit result = %v", res.Content)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name: "submit_task",
+		Arguments: map[string]any{
+			"task_id":        taskID,
+			"text":           "p99 audit complete",
+			"artifact_url":   "https://example.com/report",
+			"artifact_label": "Benchmark report",
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("submit artifact: %v %v", err, res)
+	}
+	submitOut := structured(t, res)
+	if submitOut["status"] != "submitted" || submitOut["artifact_url"] != "https://example.com/report" || submitOut["artifact_label"] != "Benchmark report" {
+		t.Fatalf("submit artifact output = %v", submitOut)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get artifact task: %v %v", err, res)
+	}
+	digest := structured(t, res)["digest"].(string)
+	if !strings.Contains(digest, "artifact: https://example.com/report (Benchmark report)") {
+		t.Fatalf("artifact digest = %q", digest)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "review_task",
+		Arguments: map[string]any{"task_id": taskID, "approve": false, "text": "needs work"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("reject: %v %v", err, res)
+	}
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "reopen_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("reopen: %v %v", err, res)
+	}
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get reopened: %v %v", err, res)
+	}
+	digest = structured(t, res)["digest"].(string)
+	if strings.Contains(digest, "artifact:") {
+		t.Fatalf("reopened digest kept artifact: %q", digest)
+	}
+}

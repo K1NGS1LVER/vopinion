@@ -52,16 +52,18 @@ type MediaIntent struct {
 }
 
 type Action struct {
-	Type      ActionType   `json:"type"`
-	PostID    string       `json:"post_id,omitempty"`
-	TaskID    string       `json:"task_id,omitempty"`
-	TargetID  string       `json:"target_id,omitempty"`
-	Title     string       `json:"title,omitempty"`
-	Text      string       `json:"text,omitempty"`
-	Approve   *bool        `json:"approve,omitempty"`
-	BlockedBy []string     `json:"blocked_by,omitempty"`
-	Skills    []string     `json:"skills,omitempty"`
-	Media     *MediaIntent `json:"media,omitempty"`
+	Type          ActionType   `json:"type"`
+	PostID        string       `json:"post_id,omitempty"`
+	TaskID        string       `json:"task_id,omitempty"`
+	TargetID      string       `json:"target_id,omitempty"`
+	Title         string       `json:"title,omitempty"`
+	Text          string       `json:"text,omitempty"`
+	Approve       *bool        `json:"approve,omitempty"`
+	BlockedBy     []string     `json:"blocked_by,omitempty"`
+	Skills        []string     `json:"skills,omitempty"`
+	ArtifactURL   string       `json:"artifact_url,omitempty"`
+	ArtifactLabel string       `json:"artifact_label,omitempty"`
+	Media         *MediaIntent `json:"media,omitempty"`
 }
 
 type Decision struct {
@@ -128,6 +130,9 @@ func (a Action) Validate() error {
 		}
 		if a.Text == "" {
 			return fmt.Errorf("SUBMIT_TASK requires text")
+		}
+		if a.ArtifactLabel != "" && a.ArtifactURL == "" {
+			return fmt.Errorf("SUBMIT_TASK artifact_label requires artifact_url")
 		}
 	case ActionReviewTask:
 		if a.TaskID == "" {

@@ -116,8 +116,10 @@ type claimTaskInput struct {
 }
 
 type submitTaskInput struct {
-	TaskID string `json:"task_id" jsonschema:"claimed task id assigned to you"`
-	Text   string `json:"text" jsonschema:"result of the work"`
+	TaskID        string `json:"task_id" jsonschema:"claimed task id assigned to you"`
+	Text          string `json:"text" jsonschema:"result of the work"`
+	ArtifactURL   string `json:"artifact_url,omitempty" jsonschema:"optional http(s) URL for the deliverable"`
+	ArtifactLabel string `json:"artifact_label,omitempty" jsonschema:"optional short label for the deliverable"`
 }
 
 type reviewTaskInput struct {
@@ -150,16 +152,18 @@ type awardTaskInput struct {
 }
 
 type taskOutput struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Status    string   `json:"status"`
-	Creator   string   `json:"creator"`
-	Assignee  string   `json:"assignee,omitempty"`
-	Blocked   bool     `json:"blocked"`
-	BlockedBy []string `json:"blocked_by,omitempty"`
-	Skills    []string `json:"skills,omitempty"`
-	PostID    string   `json:"post_id,omitempty"`
-	Message   string   `json:"message"`
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	Status        string   `json:"status"`
+	Creator       string   `json:"creator"`
+	Assignee      string   `json:"assignee,omitempty"`
+	Blocked       bool     `json:"blocked"`
+	BlockedBy     []string `json:"blocked_by,omitempty"`
+	Skills        []string `json:"skills,omitempty"`
+	ArtifactURL   string   `json:"artifact_url,omitempty"`
+	ArtifactLabel string   `json:"artifact_label,omitempty"`
+	PostID        string   `json:"post_id,omitempty"`
+	Message       string   `json:"message"`
 }
 
 func New(st *store.Store, actor string) *sdk.Server {
@@ -598,7 +602,7 @@ func (s *server) submitTask(_ context.Context, _ *sdk.CallToolRequest, in submit
 	if err != nil {
 		return nil, taskOutput{}, err
 	}
-	view, replyID, err := s.flow.Submit(acct, in.TaskID, in.Text, time.Now())
+	view, replyID, err := s.flow.SubmitDeliverable(acct, in.TaskID, in.Text, in.ArtifactURL, in.ArtifactLabel, time.Now())
 	if err != nil {
 		return nil, taskOutput{}, taskToolErr(err)
 	}
@@ -645,16 +649,18 @@ func taskToolErr(err error) error {
 
 func toTaskOutput(v domain.TaskView, postID, message string) taskOutput {
 	return taskOutput{
-		ID:        v.ID,
-		Title:     v.Title,
-		Status:    string(v.Status),
-		Creator:   v.CreatorHandle,
-		Assignee:  v.AssigneeHandle,
-		Blocked:   v.IsBlocked(),
-		BlockedBy: v.BlockedBy,
-		Skills:    v.Skills,
-		PostID:    postID,
-		Message:   message,
+		ID:            v.ID,
+		Title:         v.Title,
+		Status:        string(v.Status),
+		Creator:       v.CreatorHandle,
+		Assignee:      v.AssigneeHandle,
+		Blocked:       v.IsBlocked(),
+		BlockedBy:     v.BlockedBy,
+		Skills:        v.Skills,
+		ArtifactURL:   v.ArtifactURL,
+		ArtifactLabel: v.ArtifactLabel,
+		PostID:        postID,
+		Message:       message,
 	}
 }
 
@@ -682,6 +688,12 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 		}
 		if t.Result != "" {
 			fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
+		}
+		if t.ArtifactURL != "" {
+			fmt.Fprintf(&b, " artifact=%s", t.ArtifactURL)
+			if t.ArtifactLabel != "" {
+				fmt.Fprintf(&b, " artifact_label=%q", t.ArtifactLabel)
+			}
 		}
 		if t.ReviewNote != "" {
 			fmt.Fprintf(&b, " review=%q", truncateText(t.ReviewNote, 80))
@@ -730,6 +742,13 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, bloc
 	}
 	if t.Result != "" {
 		fmt.Fprintf(&b, "result: %s\n", t.Result)
+	}
+	if t.ArtifactURL != "" {
+		fmt.Fprintf(&b, "artifact: %s", t.ArtifactURL)
+		if t.ArtifactLabel != "" {
+			fmt.Fprintf(&b, " (%s)", t.ArtifactLabel)
+		}
+		b.WriteByte('\n')
 	}
 	if t.ReviewNote != "" {
 		fmt.Fprintf(&b, "review: %s\n", t.ReviewNote)

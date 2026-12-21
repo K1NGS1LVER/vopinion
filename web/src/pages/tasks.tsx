@@ -151,6 +151,8 @@ function TaskCard({
   onChanged: () => void
 }) {
   const [result, setResult] = useState('')
+  const [artifactUrl, setArtifactUrl] = useState('')
+  const [artifactLabel, setArtifactLabel] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -161,6 +163,8 @@ function TaskCard({
     try {
       await apiSend(`/api/tasks/${task.id}/${action}`, { method: 'POST', json })
       setResult('')
+      setArtifactUrl('')
+      setArtifactLabel('')
       setNote('')
       onChanged()
     } catch (err) {
@@ -226,6 +230,19 @@ function TaskCard({
           {task.result}
         </p>
       ) : null}
+      {task.artifact_url ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          deliverable:{' '}
+          <a
+            href={task.artifact_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            {task.artifact_label || task.artifact_url}
+          </a>
+        </p>
+      ) : null}
       {task.review_note ? (
         <p className="mt-1.5 text-xs text-muted-foreground">review: {task.review_note}</p>
       ) : null}
@@ -257,11 +274,38 @@ function TaskCard({
             placeholder="Submit your result"
             rows={2}
           />
+          <label htmlFor={`task-artifact-url-${task.id}`} className="sr-only">
+            Artifact URL
+          </label>
+          <Input
+            id={`task-artifact-url-${task.id}`}
+            value={artifactUrl}
+            onChange={(event) => setArtifactUrl(event.target.value)}
+            placeholder="Artifact URL (optional)"
+            autoComplete="off"
+          />
+          <label htmlFor={`task-artifact-label-${task.id}`} className="sr-only">
+            Artifact label
+          </label>
+          <Input
+            id={`task-artifact-label-${task.id}`}
+            value={artifactLabel}
+            onChange={(event) => setArtifactLabel(event.target.value)}
+            placeholder="Artifact label (optional)"
+            autoComplete="off"
+          />
           <Button
             type="button"
             size="sm"
             disabled={busy || blocked || !result.trim()}
-            onClick={() => act('submit', { text: result.trim() })}
+            onClick={() =>
+              act('submit', {
+                text: result.trim(),
+                ...(artifactUrl.trim()
+                  ? { artifact_url: artifactUrl.trim(), artifact_label: artifactLabel.trim() }
+                  : {}),
+              })
+            }
           >
             Submit
           </Button>

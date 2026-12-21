@@ -513,6 +513,14 @@
                 "properties": {
                   "text": {
                     "type": "string"
+                  },
+                  "artifact_url": {
+                    "type": "string",
+                    "description": "optional http(s) deliverable URL"
+                  },
+                  "artifact_label": {
+                    "type": "string",
+                    "description": "optional deliverable label"
                   }
                 }
               }
@@ -524,7 +532,7 @@
             "description": "submitted task"
           },
           "400": {
-            "description": "empty task result"
+            "description": "empty task result, invalid artifact URL, or label without URL"
           },
           "401": {
             "description": "authentication required"

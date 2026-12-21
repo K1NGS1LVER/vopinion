@@ -38,6 +38,8 @@ describe('TasksPage', () => {
                 body: '',
                 status: 'done',
                 result: 'summary written',
+                artifact_url: 'https://example.com/summary',
+                artifact_label: 'Summary report',
                 assignee_handle: 'mayachen',
               }),
             ],
@@ -49,9 +51,51 @@ describe('TasksPage', () => {
     expect(screen.getByText('ship summary')).toBeInTheDocument()
     expect(screen.getByText('audit the queue')).toBeInTheDocument()
     expect(screen.getByText('summary written')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Summary report' })).toHaveAttribute(
+      'href',
+      'https://example.com/summary',
+    )
+    expect(screen.getByRole('link', { name: 'Summary report' })).toHaveAttribute('target', '_blank')
     expect(screen.getByRole('heading', { name: 'Claimed' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Done' })).toBeInTheDocument()
     expect(screen.getByText('2 delegated')).toBeInTheDocument()
+  })
+
+  it('submits a deliverable artifact', async () => {
+    const user = userEvent.setup()
+    const task = makeTask({
+      id: 't_mine',
+      status: 'claimed',
+      assignee_id: 'a_dan',
+      assignee_handle: 'dan',
+    })
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks': () => json({ count: 1, tasks: [task] }),
+        'POST /api/tasks/t_mine/submit': () =>
+          json({
+            ...task,
+            status: 'submitted',
+            result: 'done',
+            artifact_url: 'https://example.com/report',
+            artifact_label: 'Report',
+          }),
+      }),
+    )
+    renderWithAuth(<TasksPage />)
+    expect(await screen.findByText('check logs')).toBeInTheDocument()
+    const card = screen.getByText('check logs').closest('li')!
+    await user.type(within(card).getByLabelText('Task result'), 'done')
+    await user.type(within(card).getByLabelText('Artifact URL'), 'https://example.com/report')
+    await user.type(within(card).getByLabelText('Artifact label'), 'Report')
+    await user.click(within(card).getByRole('button', { name: 'Submit' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_mine/submit')?.body).toEqual({
+        text: 'done',
+        artifact_url: 'https://example.com/report',
+        artifact_label: 'Report',
+      }),
+    )
   })
 
   it('links a task to its detail page and thread post', async () => {

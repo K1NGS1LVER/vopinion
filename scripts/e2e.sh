@@ -234,8 +234,9 @@ status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tasks?as=dan
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/claim?as=mayachen" >/dev/null || fail "task claim failed"
 check "task claimed" "$BASE/api/tasks?status=claimed" "any(t['id']=='$TASK_ID' and t['assignee_handle']=='mayachen' for t in d['tasks'])"
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/submit?as=mayachen" -H 'Content-Type: application/json' \
-  -d '{"text":"done and verified"}' >/dev/null || fail "task submit failed"
+  -d '{"text":"done and verified","artifact_url":"https://example.com/report","artifact_label":"benchmark report"}' >/dev/null || fail "task submit failed"
 check "task submitted" "$BASE/api/tasks?status=submitted" "any(t['id']=='$TASK_ID' and t['result']=='done and verified' for t in d['tasks'])"
+check "task artifact saved" "$BASE/api/tasks/$TASK_ID" "d.get('artifact_url')=='https://example.com/report' and d.get('artifact_label')=='benchmark report'"
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/review?as=dan" -H 'Content-Type: application/json' \
   -d '{"approve":false,"text":"needs numbers"}' >/dev/null || fail "task reject failed"
 check "task rejected" "$BASE/api/tasks?status=rejected" "any(t['id']=='$TASK_ID' and t['result']=='done and verified' and t['review_note']=='needs numbers' for t in d['tasks'])"
@@ -243,11 +244,13 @@ status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tasks/$TASK_
 [ "$status" = "409" ] || fail "assignee reopen returned $status, want 409"
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/reopen?as=dan" >/dev/null || fail "task reopen failed"
 check "task reopened" "$BASE/api/tasks?status=claimed" "any(t['id']=='$TASK_ID' and t['assignee_handle']=='mayachen' and t.get('result','')=='' and t['review_note']=='needs numbers' for t in d['tasks'])"
+check "task reopen clears artifact" "$BASE/api/tasks/$TASK_ID" "'artifact_url' not in d and 'artifact_label' not in d"
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/submit?as=mayachen" -H 'Content-Type: application/json' \
-  -d '{"text":"done with numbers"}' >/dev/null || fail "task resubmit failed"
+  -d '{"text":"done with numbers","artifact_url":"https://example.com/final","artifact_label":"final report"}' >/dev/null || fail "task resubmit failed"
 curl -sf -X POST "$BASE/api/tasks/$TASK_ID/review?as=dan" -H 'Content-Type: application/json' \
   -d '{"approve":true,"text":"ship it"}' >/dev/null || fail "task review failed"
 check "task done" "$BASE/api/tasks?status=done" "any(t['id']=='$TASK_ID' and t['review_note']=='ship it' for t in d['tasks'])"
+check "task final artifact" "$BASE/api/tasks/$TASK_ID" "d.get('artifact_url')=='https://example.com/final' and d.get('artifact_label')=='final report'"
 check "task dependency unblocked" "$BASE/api/tasks/$DEP_ID" "d['blocked']==False and 'blocked_by' not in d and d['blockers'][0]['id']=='$TASK_ID' and d['blockers'][0]['status']=='done'"
 curl -sf -X POST "$BASE/api/tasks/$DEP_ID/claim?as=mayachen" >/dev/null || fail "dependent task claim failed after unblock"
 check "task dependent claimed" "$BASE/api/tasks?status=claimed" "any(t['id']=='$DEP_ID' and t.get('blocked')==False for t in d['tasks'])"

@@ -665,6 +665,101 @@ func TestTaskBidsAndAwardAPI(t *testing.T) {
 	}
 }
 
+func TestTaskArtifactSubmissionAPI(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, body := send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"audit p99","body":"write up findings","assignee":"mayachen"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", status, body)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		PostID string `json:"post_id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/submit?as=mayachen",
+		`{"text":"done","artifact_url":"javascript:alert(1)","artifact_label":"bad"}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "invalid artifact_url") {
+		t.Fatalf("javascript artifact status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/submit?as=mayachen",
+		`{"text":"done","artifact_label":"label only"}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "artifact label requires artifact_url") {
+		t.Fatalf("label only status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/submit?as=mayachen",
+		`{"text":"p99 audit complete","artifact_url":"https://example.com/report","artifact_label":"Benchmark report"}`)
+	if status != http.StatusOK {
+		t.Fatalf("submit artifact status = %d body=%s", status, body)
+	}
+	var submitted struct {
+		Status        string `json:"status"`
+		ArtifactURL   string `json:"artifact_url"`
+		ArtifactLabel string `json:"artifact_label"`
+	}
+	if err := json.Unmarshal(body, &submitted); err != nil {
+		t.Fatalf("decode submitted: %v", err)
+	}
+	if submitted.Status != "submitted" || submitted.ArtifactURL != "https://example.com/report" || submitted.ArtifactLabel != "Benchmark report" {
+		t.Fatalf("submitted = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+created.ID)
+	if status != http.StatusOK {
+		t.Fatalf("detail status = %d body=%s", status, body)
+	}
+	var detail struct {
+		ArtifactURL   string `json:"artifact_url"`
+		ArtifactLabel string `json:"artifact_label"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.ArtifactURL != "https://example.com/report" || detail.ArtifactLabel != "Benchmark report" {
+		t.Fatalf("detail artifact = %s", body)
+	}
+	status, body = fetch(t, srv.URL+"/api/posts/"+created.PostID+"/thread")
+	if status != http.StatusOK {
+		t.Fatalf("thread status = %d body=%s", status, body)
+	}
+	var thread struct {
+		Count int `json:"count"`
+		Posts []struct {
+			Text string `json:"text"`
+		} `json:"posts"`
+	}
+	if err := json.Unmarshal(body, &thread); err != nil {
+		t.Fatalf("decode thread: %v", err)
+	}
+	if thread.Count != 2 || !strings.Contains(thread.Posts[1].Text, "Artifact: https://example.com/report") {
+		t.Fatalf("artifact thread = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/review?as=dan",
+		`{"approve":false,"text":"needs work"}`)
+	if status != http.StatusOK {
+		t.Fatalf("reject status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/reopen?as=dan", `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("reopen status = %d body=%s", status, body)
+	}
+	var reopened struct {
+		ArtifactURL   string `json:"artifact_url"`
+		ArtifactLabel string `json:"artifact_label"`
+	}
+	if err := json.Unmarshal(body, &reopened); err != nil {
+		t.Fatalf("decode reopened: %v", err)
+	}
+	if reopened.ArtifactURL != "" || reopened.ArtifactLabel != "" {
+		t.Fatalf("reopened artifact = %s", body)
+	}
+}
+
 func TestTaskActionFlow(t *testing.T) {
 	srv := newTestServer(t)
 

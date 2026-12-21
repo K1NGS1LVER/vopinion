@@ -371,7 +371,57 @@ func (s *Store) queryTasks(query string, args ...any) ([]domain.TaskView, error)
 	if err := s.hydrateTaskSkills(out); err != nil {
 		return nil, err
 	}
+	if err := s.hydrateTaskArtifacts(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (s *Store) hydrateTaskArtifacts(tasks []domain.TaskView) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	byID := make(map[string]*domain.TaskView, len(tasks))
+	args := make([]any, 0, len(tasks))
+	for i := range tasks {
+		byID[tasks[i].ID] = &tasks[i]
+		args = append(args, tasks[i].ID)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(tasks)), ",")
+	rows, err := s.db.Query(`
+		SELECT task_id, url, label
+		FROM task_artifacts
+		WHERE task_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID, url, label string
+		if err := rows.Scan(&taskID, &url, &label); err != nil {
+			return err
+		}
+		if v, ok := byID[taskID]; ok {
+			v.ArtifactURL = url
+			v.ArtifactLabel = label
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Store) SaveTaskArtifact(taskID, url, label string, now time.Time) error {
+	_, err := s.db.Exec(`
+		INSERT INTO task_artifacts (task_id, url, label, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(task_id) DO UPDATE SET
+			url = excluded.url, label = excluded.label, updated_at = excluded.updated_at`,
+		taskID, url, label, now.Unix(), now.Unix())
+	return err
+}
+
+func (s *Store) DeleteTaskArtifact(taskID string) error {
+	_, err := s.db.Exec(`DELETE FROM task_artifacts WHERE task_id = ?`, taskID)
+	return err
 }
 
 func (s *Store) hydrateTaskSkills(tasks []domain.TaskView) error {

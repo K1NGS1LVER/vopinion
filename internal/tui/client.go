@@ -58,6 +58,8 @@ type Task struct {
 	Skills         []string  `json:"skills"`
 	BidCount       int       `json:"bid_count"`
 	Result         string    `json:"result"`
+	ArtifactURL    string    `json:"artifact_url"`
+	ArtifactLabel  string    `json:"artifact_label"`
 	ReviewNote     string    `json:"review_note"`
 	Tick           int64     `json:"tick"`
 	CreatedAt      time.Time `json:"created_at"`

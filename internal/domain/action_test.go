@@ -34,6 +34,8 @@ func TestActionValidate(t *testing.T) {
 		{"claim task no id", Action{Type: ActionClaimTask}, true},
 		{"submit task ok", Action{Type: ActionSubmitTask, TaskID: "t1", Text: "done"}, false},
 		{"submit task no text", Action{Type: ActionSubmitTask, TaskID: "t1"}, true},
+		{"submit task artifact ok", Action{Type: ActionSubmitTask, TaskID: "t1", Text: "done", ArtifactURL: "https://example.com/report", ArtifactLabel: "report"}, false},
+		{"submit task artifact label no url", Action{Type: ActionSubmitTask, TaskID: "t1", Text: "done", ArtifactLabel: "report"}, true},
 		{"review task ok", Action{Type: ActionReviewTask, TaskID: "t1", Approve: boolPtr(true)}, false},
 		{"review task no approve", Action{Type: ActionReviewTask, TaskID: "t1"}, true},
 		{"bid task ok", Action{Type: ActionBidTask, TaskID: "t1", Text: "I can do it"}, false},

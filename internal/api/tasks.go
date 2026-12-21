@@ -36,6 +36,8 @@ type taskDTO struct {
 	Skills         []string  `json:"skills,omitempty"`
 	BidCount       int       `json:"bid_count"`
 	Result         string    `json:"result,omitempty"`
+	ArtifactURL    string    `json:"artifact_url,omitempty"`
+	ArtifactLabel  string    `json:"artifact_label,omitempty"`
 	ReviewNote     string    `json:"review_note,omitempty"`
 	Tick           int64     `json:"tick"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -60,6 +62,8 @@ func toTaskDTO(v domain.TaskView) taskDTO {
 		Skills:         v.Skills,
 		BidCount:       v.BidCount,
 		Result:         v.Result,
+		ArtifactURL:    v.ArtifactURL,
+		ArtifactLabel:  v.ArtifactLabel,
 		ReviewNote:     v.ReviewNote,
 		Tick:           v.Tick,
 		CreatedAt:      v.CreatedAt,
@@ -293,7 +297,9 @@ func (s *Server) taskCandidates(w http.ResponseWriter, r *http.Request) {
 }
 
 type submitTaskRequest struct {
-	Text string `json:"text"`
+	Text          string `json:"text"`
+	ArtifactURL   string `json:"artifact_url"`
+	ArtifactLabel string `json:"artifact_label"`
 }
 
 type reviewTaskRequest struct {
@@ -360,7 +366,7 @@ func (s *Server) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	view, _, err := s.taskFlow().Submit(actor, chi.URLParam(r, "id"), req.Text, time.Now())
+	view, _, err := s.taskFlow().SubmitDeliverable(actor, chi.URLParam(r, "id"), req.Text, req.ArtifactURL, req.ArtifactLabel, time.Now())
 	writeTaskResult(w, view, err)
 }
 
@@ -397,7 +403,7 @@ func writeTaskResult(w http.ResponseWriter, view domain.TaskView, err error) {
 		if strings.HasPrefix(reason, "unknown task_id") {
 			status = http.StatusNotFound
 		}
-		if strings.HasPrefix(reason, "empty ") {
+		if strings.HasPrefix(reason, "empty ") || strings.HasPrefix(reason, "artifact ") || strings.HasPrefix(reason, "invalid artifact") {
 			status = http.StatusBadRequest
 		}
 		writeErr(w, status, reason)

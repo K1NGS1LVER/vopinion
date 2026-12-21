@@ -429,6 +429,13 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 	if t.Result != "" {
 		wrapField("result: ", t.Result)
 	}
+	if t.ArtifactURL != "" {
+		artifact := t.ArtifactURL
+		if t.ArtifactLabel != "" {
+			artifact = t.ArtifactLabel + " (" + t.ArtifactURL + ")"
+		}
+		wrapField("artifact: ", artifact)
+	}
 	if t.ReviewNote != "" {
 		wrapField("review: ", t.ReviewNote)
 	}

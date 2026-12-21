@@ -250,6 +250,66 @@ func TestAssignTaskSkills(t *testing.T) {
 	}
 }
 
+func TestSubmitTaskArtifactAction(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("devnull: %v", err)
+	}
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","target_id":"devnull","title":"write report"}]}`,
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("assign turn: %v", err)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	taskID := tasks[0].ID
+
+	fc.responses = []string{fmt.Sprintf(
+		`{"mood":"steady","actions":[{"type":"SUBMIT_TASK","task_id":%q,"text":"report complete","artifact_url":"https://example.com/report","artifact_label":"benchmark report"}]}`, taskID)}
+	res, err := d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("submit turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("submit applied = %+v", res.Applied)
+	}
+	submitted, err := st.TaskByID(taskID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if submitted.Status != domain.TaskSubmitted || submitted.ArtifactURL != "https://example.com/report" || submitted.ArtifactLabel != "benchmark report" {
+		t.Fatalf("submitted task = %+v", submitted)
+	}
+	thread, err := st.Thread(submitted.PostID, 10)
+	if err != nil {
+		t.Fatalf("thread: %v", err)
+	}
+	if len(thread) != 2 || !strings.Contains(thread[1].Text, "Artifact: https://example.com/report") {
+		t.Fatalf("thread = %+v", thread)
+	}
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"firm","actions":[{"type":"REVIEW_TASK","task_id":%q,"approve":false,"text":"needs work"}]}`, taskID),
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("reject turn: %v", err)
+	}
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"calm","actions":[{"type":"REOPEN_TASK","task_id":%q}]}`, taskID),
+	}
+	if _, err := d.RunTurn(context.Background(), maya.ID); err != nil {
+		t.Fatalf("reopen turn: %v", err)
+	}
+	reopened, _ := st.TaskByID(taskID)
+	if reopened.ArtifactURL != "" || reopened.ArtifactLabel != "" {
+		t.Fatalf("reopened artifact = %q / %q", reopened.ArtifactURL, reopened.ArtifactLabel)
+	}
+}
+
 func TestBidAndAwardTaskActions(t *testing.T) {
 	st, d, fc, maya := testDeps(t)
 	dev, err := st.AccountByHandle("devnull")

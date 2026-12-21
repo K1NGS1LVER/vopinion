@@ -397,3 +397,66 @@ func TestTaskBidAndAwardFlow(t *testing.T) {
 		t.Fatalf("no bid err = %v", err)
 	}
 }
+
+func TestTaskArtifactSubmissionFlow(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "taskflow.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	flow := taskflow.New(st, nil)
+	now := time.Now()
+
+	task, postID, err := flow.Assign(dan, taskflow.AssignInput{Title: "audit p99", Assignee: "mayachen"}, now)
+	if err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+	if _, _, err := flow.SubmitDeliverable(maya, task.ID, "done", "javascript:alert(1)", "bad", now); err == nil {
+		t.Fatal("javascript URL should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "invalid artifact_url" {
+		t.Fatalf("bad artifact err = %v", err)
+	}
+	if _, _, err := flow.SubmitDeliverable(maya, task.ID, "done", "", "label only", now); err == nil {
+		t.Fatal("label without URL should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "artifact label requires artifact_url" {
+		t.Fatalf("label only err = %v", err)
+	}
+	submitted, replyID, err := flow.SubmitDeliverable(maya, task.ID, "p99 audit complete", "https://example.com/report", "Benchmark report", now)
+	if err != nil {
+		t.Fatalf("submit artifact: %v", err)
+	}
+	if submitted.Status != domain.TaskSubmitted || submitted.ArtifactURL != "https://example.com/report" || submitted.ArtifactLabel != "Benchmark report" {
+		t.Fatalf("submitted = %+v", submitted)
+	}
+	if replyID == "" {
+		t.Fatal("artifact submit did not post reply")
+	}
+	thread, err := st.Thread(postID, 10)
+	if err != nil {
+		t.Fatalf("thread: %v", err)
+	}
+	if len(thread) != 2 || !strings.Contains(thread[1].Text, "Artifact: https://example.com/report") {
+		t.Fatalf("thread = %+v", thread)
+	}
+	if _, _, err := flow.Review(context.Background(), dan, task.ID, false, "needs work", now); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	reopened, _, err := flow.Reopen(dan, task.ID, now)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if reopened.ArtifactURL != "" || reopened.ArtifactLabel != "" {
+		t.Fatalf("reopened artifact = %q / %q", reopened.ArtifactURL, reopened.ArtifactLabel)
+	}
+}

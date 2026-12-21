@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -157,6 +158,10 @@ func (s *Service) Claim(actor domain.Account, taskID string, now time.Time) (dom
 }
 
 func (s *Service) Submit(actor domain.Account, taskID, text string, now time.Time) (domain.TaskView, string, error) {
+	return s.SubmitDeliverable(actor, taskID, text, "", "", now)
+}
+
+func (s *Service) SubmitDeliverable(actor domain.Account, taskID, text, artifactURL, artifactLabel string, now time.Time) (domain.TaskView, string, error) {
 	task, err := s.loadTask(taskID)
 	if err != nil {
 		return domain.TaskView{}, "", err
@@ -174,13 +179,37 @@ func (s *Service) Submit(actor domain.Account, taskID, text string, now time.Tim
 	if text == "" {
 		return domain.TaskView{}, "", rulef("empty task result")
 	}
+	artifactURL = strings.TrimSpace(artifactURL)
+	artifactLabel = strings.TrimSpace(artifactLabel)
+	if artifactURL == "" {
+		if artifactLabel != "" {
+			return domain.TaskView{}, "", rulef("artifact label requires artifact_url")
+		}
+	} else {
+		parsed, err := url.ParseRequestURI(artifactURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || len([]rune(artifactURL)) > 500 {
+			return domain.TaskView{}, "", rulef("invalid artifact_url")
+		}
+		artifactLabel = clampText(artifactLabel, 80)
+	}
 	task.Result = text
 	task.Status = domain.TaskSubmitted
 	task.UpdatedAt = now
 	if err := s.Store.UpdateTask(task.Task); err != nil {
 		return domain.TaskView{}, "", fmt.Errorf("taskflow: submit task: %w", err)
 	}
-	replyID, err := s.replyPost(actor, task.PostID, "Submitted: "+text, now)
+	if artifactURL != "" {
+		if err := s.Store.SaveTaskArtifact(task.ID, artifactURL, artifactLabel, now); err != nil {
+			return domain.TaskView{}, "", fmt.Errorf("taskflow: save artifact: %w", err)
+		}
+	} else if err := s.Store.DeleteTaskArtifact(task.ID); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: clear artifact: %w", err)
+	}
+	reply := "Submitted: " + text
+	if artifactURL != "" {
+		reply += " Artifact: " + artifactURL
+	}
+	replyID, err := s.replyPost(actor, task.PostID, reply, now)
 	if err != nil {
 		return domain.TaskView{}, "", err
 	}
@@ -250,6 +279,9 @@ func (s *Service) Reopen(actor domain.Account, taskID string, now time.Time) (do
 	task.UpdatedAt = now
 	if err := s.Store.UpdateTask(task.Task); err != nil {
 		return domain.TaskView{}, "", fmt.Errorf("taskflow: reopen task: %w", err)
+	}
+	if err := s.Store.DeleteTaskArtifact(task.ID); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: clear artifact: %w", err)
 	}
 	replyID, err := s.replyPost(actor, task.PostID, "Reopened: "+task.Title, now)
 	if err != nil {

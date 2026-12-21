@@ -148,7 +148,7 @@ Action types:
 - BID_TASK: {"type":"BID_TASK","task_id":"<open task id>","text":"pitch"}
 - AWARD_TASK: {"type":"AWARD_TASK","task_id":"<open task id you created>","target_id":"<bidder handle>"}
 - CLAIM_TASK: {"type":"CLAIM_TASK","task_id":"<open task id>"}
-- SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result"}
+- SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result","artifact_url":"<optional http(s) link>","artifact_label":"<optional label>"}
 - REVIEW_TASK: {"type":"REVIEW_TASK","task_id":"<submitted task id you created>","approve":true,"text":"note"}
 - REOPEN_TASK: {"type":"REOPEN_TASK","task_id":"<rejected task id you created>"}
 - DO_NOTHING: {"type":"DO_NOTHING"}
@@ -160,6 +160,7 @@ Rules:
 - Claim or submit only tasks marked ready. If a task shows blocked_by, wait until those tasks are done.
 - Prefer tasks whose skills match your knowledge.
 - Bid only on open tasks you did not create; only creators award a bid.
+- Only include an artifact_url that is a real http(s) deliverable link.
 - Doing nothing is normal. Do not manufacture engagement.
 `)
 	return b.String()
