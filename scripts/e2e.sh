@@ -199,7 +199,7 @@ pass "sim form controls persist state"
 echo "== e2e: agent surfaces =="
 curl -sf "$BASE/api/digest?limit=5&max_tokens=200" | grep -q "\[p_" || fail "digest missing post ids"
 curl -sf "$BASE/api/openapi.json" \
-  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"];assert all(p in d["paths"] for p in ("/api/tasks","/api/tasks/{id}","/api/tasks/{id}/candidates","/api/tasks/events","/api/tasks/{id}/claim","/api/tasks/{id}/submit","/api/tasks/{id}/review","/api/tasks/{id}/reopen"))' \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["openapi"].startswith("3.1");assert "/api/digest" in d["paths"];assert "/api/posts/{id}/verify" in d["paths"];assert all(p in d["paths"] for p in ("/api/tasks","/api/tasks/{id}","/api/tasks/{id}/candidates","/api/tasks/{id}/bid","/api/tasks/{id}/award","/api/tasks/events","/api/tasks/{id}/claim","/api/tasks/{id}/submit","/api/tasks/{id}/review","/api/tasks/{id}/reopen"))' \
   || fail "openapi spec invalid"
 MCP_INIT="$(curl -s -X POST "$BASE/mcp" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -255,7 +255,20 @@ check "task thread replies" "$BASE/api/posts/$TASK_POST/thread" "d['count']==6 a
 check "profile task stats" "$BASE/api/accounts/mayachen" "d['stats']['tasks_assigned']>=1 and d['stats']['tasks_done']>=1"
 status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/tasks/$TASK_ID/claim?as=dan")"
 [ "$status" = "409" ] || fail "re-claim returned $status, want 409"
-pass "task claim / submit / reject / reopen / review"
+BID_TASK_JSON="$(curl -sf -X POST "$BASE/api/tasks?as=dan" -H 'Content-Type: application/json' \
+  -d '{"title":"e2e bid task","body":"pick a bidder"}')" || fail "bid task create failed"
+BID_TASK_ID="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["id"])' "$BID_TASK_JSON")"
+BID_TASK_POST="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["post_id"])' "$BID_TASK_JSON")"
+[ -n "$BID_TASK_ID" ] && [ -n "$BID_TASK_POST" ] || fail "bid task create output invalid: $BID_TASK_JSON"
+curl -sf -X POST "$BASE/api/tasks/$BID_TASK_ID/bid?as=mayachen" -H 'Content-Type: application/json' \
+  -d '{"text":"I can do it"}' >/dev/null || fail "task bid failed"
+check "task bid detail" "$BASE/api/tasks/$BID_TASK_ID" "d['bid_count']==1 and d['bids'][0]['bidder_handle']=='mayachen' and d['bids'][0]['status']=='open'"
+check "task bid notification" "$BASE/api/notifications?viewer=dan" "any(t['id']=='$BID_TASK_ID' and t.get('bid_count')==1 for t in d['tasks'])"
+curl -sf -X POST "$BASE/api/tasks/$BID_TASK_ID/award?as=dan" -H 'Content-Type: application/json' \
+  -d '{"bidder":"mayachen"}' >/dev/null || fail "task award failed"
+check "task awarded" "$BASE/api/tasks/$BID_TASK_ID" "d['status']=='claimed' and d['assignee_handle']=='mayachen' and d['bid_count']==0 and d['bids'][0]['status']=='awarded'"
+check "task award reply" "$BASE/api/posts/$BID_TASK_POST/thread" "d['count']==2 and 'Awarded to @mayachen: I can do it' in d['posts'][1]['text']"
+pass "task claim / submit / reject / reopen / review / bid / award"
 
 echo "== e2e: media =="
 MEDIA_ID="$(curl -sf -X POST "$BASE/api/posts?as=dan" -H 'Content-Type: application/json' \

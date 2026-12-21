@@ -21,6 +21,7 @@ type tasksResp struct {
 		Blocked        bool     `json:"blocked"`
 		BlockedBy      []string `json:"blocked_by"`
 		Skills         []string `json:"skills"`
+		BidCount       int      `json:"bid_count"`
 		ParentID       string   `json:"parent_id"`
 		ParentTitle    string   `json:"parent_title"`
 		PostID         string   `json:"post_id"`
@@ -492,6 +493,175 @@ func TestTaskSkillsAndCandidatesAPI(t *testing.T) {
 	status, body = fetch(t, srv.URL+"/api/tasks/t_missing/candidates")
 	if status != http.StatusNotFound {
 		t.Fatalf("unknown candidates status = %d body=%s", status, body)
+	}
+}
+
+func TestTaskBidsAndAwardAPI(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, body := send(t, http.MethodPost, srv.URL+"/api/tasks?as=dan",
+		`{"title":"write report","body":"summarize metrics"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", status, body)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		PostID string `json:"post_id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+
+	type bidResp struct {
+		ID           string `json:"id"`
+		TaskID       string `json:"task_id"`
+		BidderHandle string `json:"bidder_handle"`
+		Pitch        string `json:"pitch"`
+		Status       string `json:"status"`
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/bid?as=mayachen",
+		`{"text":"I know the metrics pipeline"}`)
+	if status != http.StatusOK {
+		t.Fatalf("bid status = %d body=%s", status, body)
+	}
+	var bid bidResp
+	if err := json.Unmarshal(body, &bid); err != nil {
+		t.Fatalf("decode bid: %v", err)
+	}
+	if bid.ID == "" || bid.TaskID != created.ID || bid.BidderHandle != "mayachen" || bid.Status != "open" {
+		t.Fatalf("bid = %s", body)
+	}
+	firstBidID := bid.ID
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/bid?as=mayachen",
+		`{"text":"Updated pitch"}`)
+	if status != http.StatusOK {
+		t.Fatalf("update bid status = %d body=%s", status, body)
+	}
+	if err := json.Unmarshal(body, &bid); err != nil {
+		t.Fatalf("decode updated bid: %v", err)
+	}
+	if bid.ID != firstBidID || bid.Pitch != "Updated pitch" {
+		t.Fatalf("updated bid = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/bid?as=dan",
+		`{"text":"own task"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "creator cannot bid") {
+		t.Fatalf("own bid status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/bid?as=devnull",
+		`{"text":"   "}`)
+	if status != http.StatusBadRequest || !strings.Contains(string(body), "empty bid pitch") {
+		t.Fatalf("empty bid status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/bid?as=devnull",
+		`{"text":"I have the logs"}`)
+	if status != http.StatusOK {
+		t.Fatalf("dev bid status = %d body=%s", status, body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+created.ID)
+	if status != http.StatusOK {
+		t.Fatalf("detail status = %d body=%s", status, body)
+	}
+	var detail struct {
+		BidCount int       `json:"bid_count"`
+		Bids     []bidResp `json:"bids"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.BidCount != 2 || len(detail.Bids) != 2 || detail.Bids[0].Pitch != "Updated pitch" || detail.Bids[1].BidderHandle != "devnull" {
+		t.Fatalf("detail bids = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/notifications?viewer=dan")
+	if status != http.StatusOK {
+		t.Fatalf("notifications status = %d body=%s", status, body)
+	}
+	var notifs struct {
+		Tasks []struct {
+			ID       string `json:"id"`
+			BidCount int    `json:"bid_count"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &notifs); err != nil {
+		t.Fatalf("decode notifications: %v", err)
+	}
+	foundBidNotice := false
+	for _, task := range notifs.Tasks {
+		if task.ID == created.ID && task.BidCount == 2 {
+			foundBidNotice = true
+		}
+	}
+	if !foundBidNotice {
+		t.Fatalf("bid notification missing: %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/award?as=mayachen",
+		`{"bidder":"devnull"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "only the creator can award") {
+		t.Fatalf("non-creator award status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/award?as=dan",
+		`{"bidder":"sk8rboi"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "no bid from @sk8rboi") {
+		t.Fatalf("non-bidder award status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/award?as=dan",
+		`{"bidder":"mayachen"}`)
+	if status != http.StatusOK {
+		t.Fatalf("award status = %d body=%s", status, body)
+	}
+	var awarded struct {
+		Status         string `json:"status"`
+		AssigneeHandle string `json:"assignee_handle"`
+		BidCount       int    `json:"bid_count"`
+	}
+	if err := json.Unmarshal(body, &awarded); err != nil {
+		t.Fatalf("decode award: %v", err)
+	}
+	if awarded.Status != "claimed" || awarded.AssigneeHandle != "mayachen" || awarded.BidCount != 0 {
+		t.Fatalf("awarded = %s", body)
+	}
+
+	status, body = fetch(t, srv.URL+"/api/tasks/"+created.ID)
+	if status != http.StatusOK {
+		t.Fatalf("awarded detail status = %d body=%s", status, body)
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatalf("decode awarded detail: %v", err)
+	}
+	if detail.BidCount != 0 || len(detail.Bids) != 2 || detail.Bids[0].Status != "awarded" || detail.Bids[1].Status != "lost" {
+		t.Fatalf("awarded detail = %s", body)
+	}
+	status, body = fetch(t, srv.URL+"/api/posts/"+created.PostID+"/thread")
+	if status != http.StatusOK {
+		t.Fatalf("thread status = %d body=%s", status, body)
+	}
+	var thread struct {
+		Count int `json:"count"`
+		Posts []struct {
+			Text string `json:"text"`
+		} `json:"posts"`
+	}
+	if err := json.Unmarshal(body, &thread); err != nil {
+		t.Fatalf("decode thread: %v", err)
+	}
+	if thread.Count != 2 || !strings.Contains(thread.Posts[1].Text, "Awarded to @mayachen: Updated pitch") {
+		t.Fatalf("award thread = %s", body)
+	}
+
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/"+created.ID+"/award?as=dan",
+		`{"bidder":"mayachen"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "task is not open") {
+		t.Fatalf("double award status = %d body=%s", status, body)
+	}
+	status, body = send(t, http.MethodPost, srv.URL+"/api/tasks/t_missing/bid?as=mayachen",
+		`{"text":"ghost"}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown task bid status = %d body=%s", status, body)
 	}
 }
 

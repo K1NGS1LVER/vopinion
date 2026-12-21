@@ -21,17 +21,20 @@ const (
 	ActionSubmitTask ActionType = "SUBMIT_TASK"
 	ActionReviewTask ActionType = "REVIEW_TASK"
 	ActionReopenTask ActionType = "REOPEN_TASK"
+	ActionBidTask    ActionType = "BID_TASK"
+	ActionAwardTask  ActionType = "AWARD_TASK"
 )
 
 var twitterPreset = []ActionType{
 	ActionCreatePost, ActionCreateComment, ActionLikePost,
 	ActionRepost, ActionQuotePost, ActionFollow, ActionDoNothing,
 	ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask, ActionReopenTask,
+	ActionBidTask, ActionAwardTask,
 }
 
 func (a Action) IsTaskAction() bool {
 	switch a.Type {
-	case ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask, ActionReopenTask:
+	case ActionAssignTask, ActionClaimTask, ActionSubmitTask, ActionReviewTask, ActionReopenTask, ActionBidTask, ActionAwardTask:
 		return true
 	}
 	return false
@@ -136,6 +139,20 @@ func (a Action) Validate() error {
 	case ActionReopenTask:
 		if a.TaskID == "" {
 			return fmt.Errorf("REOPEN_TASK requires task_id")
+		}
+	case ActionBidTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("BID_TASK requires task_id")
+		}
+		if a.Text == "" {
+			return fmt.Errorf("BID_TASK requires text")
+		}
+	case ActionAwardTask:
+		if a.TaskID == "" {
+			return fmt.Errorf("AWARD_TASK requires task_id")
+		}
+		if a.TargetID == "" {
+			return fmt.Errorf("AWARD_TASK requires target_id")
 		}
 	case ActionDoNothing:
 		return nil

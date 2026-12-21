@@ -130,6 +130,25 @@ type reopenTaskInput struct {
 	TaskID string `json:"task_id" jsonschema:"rejected task id you created"`
 }
 
+type bidTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"open task id to bid on"`
+	Text   string `json:"text" jsonschema:"short pitch for why you should get the task"`
+}
+
+type bidTaskOutput struct {
+	ID      string `json:"id"`
+	TaskID  string `json:"task_id"`
+	Bidder  string `json:"bidder"`
+	Status  string `json:"status"`
+	Pitch   string `json:"pitch"`
+	Message string `json:"message"`
+}
+
+type awardTaskInput struct {
+	TaskID string `json:"task_id" jsonschema:"open task id you created"`
+	Bidder string `json:"bidder" jsonschema:"bidder handle without @"`
+}
+
 type taskOutput struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
@@ -201,6 +220,16 @@ func New(st *store.Store, actor string) *sdk.Server {
 		Name:        "assign_task",
 		Description: "Create a task announcement post and assign it to another account, or leave it open for anyone to claim.",
 	}, s.assignTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "bid_task",
+		Description: "Submit or update a pitch on an open task you did not create.",
+	}, s.bidTask)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "award_task",
+		Description: "Award an open task you created to one of its bidders.",
+	}, s.awardTask)
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "claim_task",
@@ -469,7 +498,11 @@ func (s *server) getTask(_ context.Context, _ *sdk.CallToolRequest, in getTaskIn
 	if err != nil {
 		return nil, taskDetailOutput{}, err
 	}
-	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children, blockers, blocking)}, nil
+	bids, err := s.st.TaskBids(task.ID)
+	if err != nil {
+		return nil, taskDetailOutput{}, err
+	}
+	return nil, taskDetailOutput{Digest: renderTaskDetail(task, parent, children, blockers, blocking, bids)}, nil
 }
 
 func (s *server) recommendAssignees(_ context.Context, _ *sdk.CallToolRequest, in recommendAssigneesInput) (*sdk.CallToolResult, recommendAssigneesOutput, error) {
@@ -515,6 +548,37 @@ func (s *server) assignTask(_ context.Context, _ *sdk.CallToolRequest, in assign
 		message = "assigned task to @" + view.AssigneeHandle
 	}
 	return nil, toTaskOutput(view, postID, message), nil
+}
+
+func (s *server) bidTask(_ context.Context, _ *sdk.CallToolRequest, in bidTaskInput) (*sdk.CallToolResult, bidTaskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, bidTaskOutput{}, err
+	}
+	view, err := s.flow.Bid(acct, in.TaskID, in.Text, time.Now())
+	if err != nil {
+		return nil, bidTaskOutput{}, taskToolErr(err)
+	}
+	return nil, bidTaskOutput{
+		ID:      view.ID,
+		TaskID:  view.TaskID,
+		Bidder:  view.BidderHandle,
+		Status:  string(view.Status),
+		Pitch:   view.Pitch,
+		Message: "placed bid",
+	}, nil
+}
+
+func (s *server) awardTask(_ context.Context, _ *sdk.CallToolRequest, in awardTaskInput) (*sdk.CallToolResult, taskOutput, error) {
+	acct, err := s.account()
+	if err != nil {
+		return nil, taskOutput{}, err
+	}
+	view, replyID, err := s.flow.Award(acct, in.TaskID, in.Bidder, time.Now())
+	if err != nil {
+		return nil, taskOutput{}, taskToolErr(err)
+	}
+	return nil, toTaskOutput(view, replyID, "awarded task to @"+view.AssigneeHandle), nil
 }
 
 func (s *server) claimTask(_ context.Context, _ *sdk.CallToolRequest, in claimTaskInput) (*sdk.CallToolResult, taskOutput, error) {
@@ -610,6 +674,9 @@ func renderTaskDigest(tasks []domain.TaskView) string {
 		if len(t.Skills) > 0 {
 			fmt.Fprintf(&b, " skills=%s", strings.Join(t.Skills, ","))
 		}
+		if t.BidCount > 0 {
+			fmt.Fprintf(&b, " bids=%d", t.BidCount)
+		}
 		if t.PostID != "" {
 			fmt.Fprintf(&b, " post=%s", t.PostID)
 		}
@@ -636,7 +703,7 @@ func renderCandidateDigest(candidates []domain.TaskCandidate) string {
 	return b.String()
 }
 
-func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, blockers, blocking []domain.TaskView) string {
+func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, blockers, blocking []domain.TaskView, bids []domain.TaskBidView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[%s] %q status=%s by @%s", t.ID, t.Title, t.Status, t.CreatorHandle)
 	if t.AssigneeHandle != "" {
@@ -650,6 +717,9 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, bloc
 	}
 	if len(t.Skills) > 0 {
 		fmt.Fprintf(&b, " skills=%s", strings.Join(t.Skills, ","))
+	}
+	if t.BidCount > 0 {
+		fmt.Fprintf(&b, " bids=%d", t.BidCount)
 	}
 	if t.PostID != "" {
 		fmt.Fprintf(&b, " post=%s", t.PostID)
@@ -675,6 +745,12 @@ func renderTaskDetail(t domain.TaskView, parent *domain.TaskView, children, bloc
 	if len(blocking) > 0 {
 		fmt.Fprintf(&b, "blocking (%d):\n", len(blocking))
 		b.WriteString(renderTaskDigest(blocking))
+	}
+	if len(bids) > 0 {
+		fmt.Fprintf(&b, "bids (%d):\n", len(bids))
+		for _, bid := range bids {
+			fmt.Fprintf(&b, "[%s] @%s status=%s pitch=%q\n", bid.ID, bid.BidderHandle, bid.Status, truncateText(bid.Pitch, 100))
+		}
 	}
 	if len(children) > 0 {
 		done := 0

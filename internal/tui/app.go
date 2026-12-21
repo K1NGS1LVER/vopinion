@@ -468,6 +468,11 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.claimTask()
 		}
 
+	case "b":
+		if m.Tab == tabTasks {
+			return m.startTaskBid()
+		}
+
 	case "a":
 		if m.Tab == tabTasks {
 			return m.reviewTask(true)
@@ -595,6 +600,9 @@ func (m Model) submit(text string) tea.Cmd {
 			return c.SubmitTask(id, text)
 		})
 	}
+	if m.WriteKind == "task-bid" {
+		return taskBidCmd(m.Client, m.WriteTo, text)
+	}
 	parent := ""
 	if m.WriteKind == "reply" {
 		parent = m.WriteTo
@@ -660,6 +668,18 @@ func (m Model) claimTask() (tea.Model, tea.Cmd) {
 	})
 }
 
+func (m Model) startTaskBid() (tea.Model, tea.Cmd) {
+	t, ok := m.selectedTask()
+	if !ok || t.Status != "open" || t.CreatorHandle == m.Client.Actor || t.Blocked || len(t.BlockedBy) > 0 {
+		return m, nil
+	}
+	m.Writing = true
+	m.WriteKind = "task-bid"
+	m.WriteTo = t.ID
+	m.WriteText = ""
+	return m, nil
+}
+
 func (m Model) startTaskSubmit() (tea.Model, tea.Cmd) {
 	t, ok := m.selectedTask()
 	if !ok || t.Status != "claimed" || t.AssigneeHandle != m.Client.Actor || t.Blocked || len(t.BlockedBy) > 0 {
@@ -696,6 +716,19 @@ func (m Model) reopenTask() (tea.Model, tea.Cmd) {
 	return m, taskActionCmd(m.Client, "reopened task", func(c *Client) (Task, error) {
 		return c.ReopenTask(id)
 	})
+}
+
+func taskBidCmd(c *Client, id, text string) tea.Cmd {
+	return func() tea.Msg {
+		if err := c.BidTask(id, text); err != nil {
+			return errMsg{err}
+		}
+		tasks, err := c.Tasks("")
+		if err != nil {
+			return errMsg{err}
+		}
+		return taskDoneMsg{status: "placed bid", tasks: tasks}
+	}
 }
 
 func taskActionCmd(c *Client, status string, fn func(*Client) (Task, error)) tea.Cmd {

@@ -283,3 +283,117 @@ func TestTaskDependenciesBlockAndUnblock(t *testing.T) {
 		t.Fatalf("too many skills err = %v", err)
 	}
 }
+
+func TestTaskBidAndAwardFlow(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "taskflow.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := store.Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("dev: %v", err)
+	}
+	flow := taskflow.New(st, nil)
+	now := time.Now()
+
+	task, postID, err := flow.Assign(dan, taskflow.AssignInput{Title: "write report", Body: "summarize metrics"}, now)
+	if err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+	first, err := flow.Bid(maya, task.ID, "I know the metrics pipeline", now)
+	if err != nil {
+		t.Fatalf("bid maya: %v", err)
+	}
+	if first.Status != domain.TaskBidOpen || first.BidderHandle != "mayachen" {
+		t.Fatalf("bid = %+v", first)
+	}
+	updated, err := flow.Bid(maya, task.ID, "Updated pitch", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("update bid: %v", err)
+	}
+	if updated.ID != first.ID || updated.Pitch != "Updated pitch" {
+		t.Fatalf("updated bid = %+v first=%+v", updated, first)
+	}
+	if _, err := flow.Bid(dan, task.ID, "own task", now); err == nil {
+		t.Fatal("creator should not bid on own task")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "creator cannot bid on own task" {
+		t.Fatalf("own bid err = %v", err)
+	}
+	if _, err := flow.Bid(dev, task.ID, "I have the logs", now); err != nil {
+		t.Fatalf("bid dev: %v", err)
+	}
+	withBids, err := st.TaskByID(task.ID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if withBids.BidCount != 2 {
+		t.Fatalf("bid count = %d, want 2", withBids.BidCount)
+	}
+	bids, err := st.TaskBids(task.ID)
+	if err != nil || len(bids) != 2 {
+		t.Fatalf("bids = %+v err=%v", bids, err)
+	}
+	if bids[0].BidderHandle != "mayachen" || bids[0].Pitch != "Updated pitch" {
+		t.Fatalf("first bid = %+v", bids[0])
+	}
+
+	if _, _, err := flow.Award(maya, task.ID, "devnull", now); err == nil {
+		t.Fatal("non-creator should not award")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "only the creator can award" {
+		t.Fatalf("non-creator award err = %v", err)
+	}
+	awarded, replyID, err := flow.Award(dan, task.ID, "devnull", now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("award: %v", err)
+	}
+	if awarded.Status != domain.TaskClaimed || awarded.AssigneeHandle != "devnull" || awarded.BidCount != 0 {
+		t.Fatalf("awarded task = %+v", awarded)
+	}
+	if replyID == "" {
+		t.Fatal("award did not post a reply")
+	}
+	bids, err = st.TaskBids(task.ID)
+	if err != nil || len(bids) != 2 {
+		t.Fatalf("bids after award = %+v err=%v", bids, err)
+	}
+	if bids[0].Status != domain.TaskBidLost || bids[1].Status != domain.TaskBidAwarded {
+		t.Fatalf("bid statuses = %s / %s", bids[0].Status, bids[1].Status)
+	}
+	thread, err := st.Thread(postID, 10)
+	if err != nil {
+		t.Fatalf("thread: %v", err)
+	}
+	if len(thread) != 2 || !strings.Contains(thread[1].Text, "Awarded to @devnull: I have the logs") {
+		t.Fatalf("thread = %+v", thread)
+	}
+	if _, _, err := flow.Award(dan, task.ID, "devnull", now); err == nil {
+		t.Fatal("award twice should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "task is not open" {
+		t.Fatalf("double award err = %v", err)
+	}
+
+	second, _, err := flow.Assign(dan, taskflow.AssignInput{Title: "second task"}, now)
+	if err != nil {
+		t.Fatalf("assign second: %v", err)
+	}
+	if _, err := flow.Bid(maya, second.ID, "my pitch", now); err != nil {
+		t.Fatalf("bid second: %v", err)
+	}
+	if _, _, err := flow.Award(dan, second.ID, "devnull", now); err == nil {
+		t.Fatal("award to non-bidder should fail")
+	} else if reason, ok := taskflow.RuleReason(err); !ok || reason != "no bid from @devnull" {
+		t.Fatalf("no bid err = %v", err)
+	}
+}

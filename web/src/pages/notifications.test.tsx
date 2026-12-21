@@ -59,6 +59,18 @@ describe('NotificationsPage', () => {
                 created_at: '2026-12-20T10:00:00Z',
                 updated_at: '2026-12-20T10:00:00Z',
               },
+              {
+                id: 't_bids',
+                creator_id: 'a_dan',
+                creator_handle: 'dan',
+                title: 'write report',
+                body: '',
+                status: 'open',
+                bid_count: 2,
+                tick: 0,
+                created_at: '2026-12-20T10:00:00Z',
+                updated_at: '2026-12-20T10:00:00Z',
+              },
             ],
           }),
       }),
@@ -67,5 +79,6 @@ describe('NotificationsPage', () => {
     expect(await screen.findByText('check logs')).toBeInTheDocument()
     expect(screen.getByText('@mayachen assigned you a task')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /check logs/ })).toHaveAttribute('href', '/tasks/t_1')
+    expect(screen.getByText('2 bids on your task')).toBeInTheDocument()
   })
 })

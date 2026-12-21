@@ -73,7 +73,7 @@ func TestToolsListed(t *testing.T) {
 	}
 	want := []string{
 		"get_timeline", "get_post", "search_posts", "post", "reply", "like", "follow",
-		"list_tasks", "get_task", "recommend_assignees", "assign_task", "claim_task", "submit_task", "review_task", "reopen_task",
+		"list_tasks", "get_task", "recommend_assignees", "assign_task", "bid_task", "award_task", "claim_task", "submit_task", "review_task", "reopen_task",
 	}
 	got := map[string]bool{}
 	for _, tool := range res.Tools {
@@ -785,5 +785,94 @@ func TestTaskSkillsAndRecommendationTools(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(errorText(res), "unknown task_id t_missing") {
 		t.Fatalf("recommend missing result = %v", res.Content)
+	}
+}
+
+func TestTaskBidAndAwardTools(t *testing.T) {
+	st := seedStore(t)
+	dan := connect(t, st, "dan")
+	maya := connect(t, st, "mayachen")
+
+	res, err := dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "assign_task",
+		Arguments: map[string]any{"title": "write report", "text": "summarize metrics"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("assign: %v %v", err, res)
+	}
+	taskID, _ := structured(t, res)["id"].(string)
+	if taskID == "" {
+		t.Fatalf("assign output = %v", structured(t, res))
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "bid_task",
+		Arguments: map[string]any{"task_id": taskID, "text": "I know the metrics pipeline"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("bid: %v %v", err, res)
+	}
+	bidOut := structured(t, res)
+	if bidOut["status"] != "open" || bidOut["bidder"] != "mayachen" || bidOut["pitch"] != "I know the metrics pipeline" {
+		t.Fatalf("bid output = %v", bidOut)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "bid_task",
+		Arguments: map[string]any{"task_id": taskID, "text": "my own task"},
+	})
+	if err != nil {
+		t.Fatalf("own bid call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "creator cannot bid on own task") {
+		t.Fatalf("own bid result = %v", res.Content)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get task: %v %v", err, res)
+	}
+	digest := structured(t, res)["digest"].(string)
+	if !strings.Contains(digest, "bids=1") || !strings.Contains(digest, "bids (1):") ||
+		!strings.Contains(digest, "@mayachen status=open pitch=\"I know the metrics pipeline\"") {
+		t.Fatalf("task digest = %q", digest)
+	}
+
+	res, err = maya.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "award_task",
+		Arguments: map[string]any{"task_id": taskID, "bidder": "mayachen"},
+	})
+	if err != nil {
+		t.Fatalf("non-creator award call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(errorText(res), "only the creator can award") {
+		t.Fatalf("non-creator award result = %v", res.Content)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "award_task",
+		Arguments: map[string]any{"task_id": taskID, "bidder": "mayachen"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("award: %v %v", err, res)
+	}
+	awardOut := structured(t, res)
+	if awardOut["status"] != "claimed" || awardOut["assignee"] != "mayachen" || awardOut["post_id"] == "" {
+		t.Fatalf("award output = %v", awardOut)
+	}
+
+	res, err = dan.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "get_task",
+		Arguments: map[string]any{"task_id": taskID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get awarded task: %v %v", err, res)
+	}
+	digest = structured(t, res)["digest"].(string)
+	if !strings.Contains(digest, "bids (1):") || !strings.Contains(digest, "@mayachen status=awarded") {
+		t.Fatalf("awarded digest = %q", digest)
 	}
 }

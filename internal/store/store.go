@@ -24,6 +24,9 @@ var taskDepsSQL string
 //go:embed schema/0004_task_skills.sql
 var taskSkillsSQL string
 
+//go:embed schema/0005_task_bids.sql
+var taskBidsSQL string
+
 type Store struct {
 	db *sql.DB
 }
@@ -62,6 +65,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(taskSkillsSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate task skills: %w", err)
+	}
+	if _, err := db.Exec(taskBidsSQL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate task bids: %w", err)
 	}
 	return &Store{db: db}, nil
 }

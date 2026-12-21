@@ -492,6 +492,47 @@ func TestTasksViewAndActions(t *testing.T) {
 	}
 }
 
+func TestTasksBidComposer(t *testing.T) {
+	var calls []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"count":1,"tasks":[
+			{"id":"t_open","title":"open job","body":"details","status":"open","creator_handle":"mayachen","bid_count":1,"updated_at":"2026-12-20T10:00:00Z"}
+		]}`))
+	})
+	mux.HandleFunc("/api/tasks/t_open/bid", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, "bid "+r.Method)
+		_, _ = w.Write([]byte(`{"id":"b_1","task_id":"t_open","bidder_handle":"dan","status":"open","pitch":"I can do it"}`))
+	})
+	m := sampleModel()
+	m.Client = fakeAPI(t, mux)
+	m = press(t, m, "6")
+	updated, _ := m.Update(m.loadTasks()())
+	m = updated.(Model)
+	out := stripANSI(m.render())
+	if !strings.Contains(out, "1 bid") {
+		t.Fatalf("tasks view missing bid count:\n%s", out)
+	}
+	m = press(t, m, "b")
+	if !m.Writing || m.WriteKind != "task-bid" || m.WriteTo != "t_open" {
+		t.Fatalf("bid composer = %+v", m)
+	}
+	m = press(t, m, "i", " ", "c", "a", "n")
+	updated, cmd := m.Update(key("enter"))
+	m = updated.(Model)
+	if m.Writing {
+		t.Fatal("enter should close the bid composer")
+	}
+	if cmd == nil {
+		t.Fatal("bid should issue a command")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(Model)
+	if len(calls) != 1 || calls[0] != "bid POST" {
+		t.Fatalf("bid calls = %v", calls)
+	}
+}
+
 func TestProfileViewShowsTaskStats(t *testing.T) {
 	m := sampleModel()
 	m = press(t, m, "4")

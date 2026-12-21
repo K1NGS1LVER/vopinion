@@ -71,7 +71,8 @@ func (s *Store) CreateTask(t domain.Task) error {
 
 const taskCols = `t.id, t.creator_id, t.assignee_id, t.parent_id, t.title, t.body, t.post_id,
 	t.status, t.result, t.review_note, t.tick, t.created_at, t.updated_at,
-	c.handle, COALESCE(a.handle, ''), COALESCE(pt.title, '')`
+	c.handle, COALESCE(a.handle, ''), COALESCE(pt.title, ''),
+	(SELECT COUNT(*) FROM task_bids b WHERE b.task_id = t.id AND b.status = 'open')`
 
 const taskJoin = `FROM tasks t
 	JOIN accounts c ON c.id = t.creator_id
@@ -88,7 +89,7 @@ func scanTaskView(sc interface{ Scan(...any) error }) (domain.TaskView, error) {
 	)
 	if err := sc.Scan(&v.ID, &v.CreatorID, &assignee, &parent, &v.Title, &v.Body, &postID,
 		&status, &v.Result, &v.ReviewNote, &v.Tick, &created, &updated,
-		&v.CreatorHandle, &v.AssigneeHandle, &v.ParentTitle); err != nil {
+		&v.CreatorHandle, &v.AssigneeHandle, &v.ParentTitle, &v.BidCount); err != nil {
 		return domain.TaskView{}, err
 	}
 	v.AssigneeID = assignee.String
@@ -126,6 +127,104 @@ func (s *Store) UpdateTask(t domain.Task) error {
 		assignee, parent, t.Title, t.Body, string(t.Status), t.Result,
 		t.ReviewNote, t.UpdatedAt.Unix(), t.ID)
 	return err
+}
+
+func (s *Store) UpsertTaskBid(b domain.TaskBid) error {
+	_, err := s.db.Exec(`
+		INSERT INTO task_bids (id, task_id, bidder_id, pitch, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id, bidder_id) DO UPDATE SET
+			pitch = excluded.pitch, status = 'open', updated_at = excluded.updated_at`,
+		b.ID, b.TaskID, b.BidderID, b.Pitch, string(b.Status), b.CreatedAt.Unix(), b.UpdatedAt.Unix())
+	return err
+}
+
+func (s *Store) TaskBidByTaskAndBidder(taskID, bidderID string) (domain.TaskBidView, error) {
+	var (
+		v                domain.TaskBidView
+		status           string
+		created, updated int64
+	)
+	err := s.db.QueryRow(`
+		SELECT b.id, b.task_id, b.bidder_id, b.pitch, b.status, b.created_at, b.updated_at,
+		       a.handle, a.display_name
+		FROM task_bids b
+		JOIN accounts a ON a.id = b.bidder_id
+		WHERE b.task_id = ? AND b.bidder_id = ?`, taskID, bidderID).
+		Scan(&v.ID, &v.TaskID, &v.BidderID, &v.Pitch, &status, &created, &updated,
+			&v.BidderHandle, &v.BidderDisplayName)
+	if err != nil {
+		return domain.TaskBidView{}, err
+	}
+	v.Status = domain.TaskBidStatus(status)
+	v.CreatedAt = time.Unix(created, 0)
+	v.UpdatedAt = time.Unix(updated, 0)
+	return v, nil
+}
+
+func (s *Store) TaskBids(taskID string) ([]domain.TaskBidView, error) {
+	rows, err := s.db.Query(`
+		SELECT b.id, b.task_id, b.bidder_id, b.pitch, b.status, b.created_at, b.updated_at,
+		       a.handle, a.display_name
+		FROM task_bids b
+		JOIN accounts a ON a.id = b.bidder_id
+		WHERE b.task_id = ?
+		ORDER BY b.created_at ASC, b.rowid ASC LIMIT 100`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.TaskBidView{}
+	for rows.Next() {
+		var (
+			v                domain.TaskBidView
+			status           string
+			created, updated int64
+		)
+		if err := rows.Scan(&v.ID, &v.TaskID, &v.BidderID, &v.Pitch, &status, &created, &updated,
+			&v.BidderHandle, &v.BidderDisplayName); err != nil {
+			return nil, err
+		}
+		v.Status = domain.TaskBidStatus(status)
+		v.CreatedAt = time.Unix(created, 0)
+		v.UpdatedAt = time.Unix(updated, 0)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AwardTaskBid(t domain.Task, bidID string) error {
+	var assignee, parent any
+	if t.AssigneeID != "" {
+		assignee = t.AssigneeID
+	}
+	if t.ParentID != "" {
+		parent = t.ParentID
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`
+		UPDATE tasks SET assignee_id = ?, parent_id = ?, title = ?, body = ?,
+			status = ?, result = ?, review_note = ?, updated_at = ?
+		WHERE id = ?`,
+		assignee, parent, t.Title, t.Body, string(t.Status), t.Result,
+		t.ReviewNote, t.UpdatedAt.Unix(), t.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE task_bids SET status = 'awarded', updated_at = ?
+		WHERE id = ? AND task_id = ?`, t.UpdatedAt.Unix(), bidID, t.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		UPDATE task_bids SET status = 'lost', updated_at = ?
+		WHERE task_id = ? AND id <> ? AND status = 'open'`, t.UpdatedAt.Unix(), t.ID, bidID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) TaskChildren(parentID string) ([]domain.TaskView, error) {
@@ -475,8 +574,10 @@ func (s *Store) TaskNotifications(accountID string, limit int) ([]domain.TaskVie
 		WHERE (t.assignee_id = ? AND t.status = 'claimed')
 		   OR (t.creator_id = ? AND t.status = 'submitted')
 		   OR (t.assignee_id = ? AND t.status IN ('done', 'rejected'))
+		   OR (t.creator_id = ? AND t.status = 'open'
+		       AND EXISTS (SELECT 1 FROM task_bids b WHERE b.task_id = t.id AND b.status = 'open'))
 		ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?`,
-		accountID, accountID, accountID, limit)
+		accountID, accountID, accountID, accountID, limit)
 }
 
 func (s *Store) TaskDepth(id string) (int, error) {

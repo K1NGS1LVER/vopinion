@@ -10,6 +10,9 @@ import { useQuery } from '@/lib/use-query'
 import type { NotificationsResponse, Post, Task } from '@/lib/types'
 
 function taskNotice(task: Task) {
+  if (task.status === 'open' && task.bid_count) {
+    return `${task.bid_count} ${task.bid_count === 1 ? 'bid' : 'bids'} on your task`
+  }
   if (task.status === 'claimed') {
     return `@${task.creator_handle} assigned you a task`
   }

@@ -418,10 +418,137 @@ describe('TaskDetailPage', () => {
     expect(screen.getByRole('heading', { name: 'Blocking' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'write report' })).toHaveAttribute('href', '/tasks/t_dep')
     expect(screen.getByText('1/2 done')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Suggested assignees' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Suggested assignees' })).toBeInTheDocument()
     expect(screen.getByText('Maya Chen')).toBeInTheDocument()
     expect(screen.getByText('@mayachen')).toBeInTheDocument()
     expect(screen.getByText('matched CUDA · 1 active · 2 done')).toBeInTheDocument()
+  })
+
+  it('shows bids and lets the creator award one', async () => {
+    const user = userEvent.setup()
+    const task = makeTask({
+      id: 't_open',
+      title: 'write report',
+      status: 'open',
+      creator_id: 'a_dan',
+      creator_handle: 'dan',
+      bid_count: 2,
+      assignee_id: undefined,
+      assignee_handle: undefined,
+    })
+    const detail: TaskDetail = {
+      ...task,
+      blockers: [],
+      blocking: [],
+      bids: [
+        {
+          id: 'b_1',
+          task_id: 't_open',
+          bidder_id: 'a_maya',
+          bidder_handle: 'mayachen',
+          bidder_display_name: 'Maya Chen',
+          pitch: 'I can write it',
+          status: 'open',
+          created_at: '2026-12-20T10:00:00Z',
+          updated_at: '2026-12-20T10:00:00Z',
+        },
+        {
+          id: 'b_2',
+          task_id: 't_open',
+          bidder_id: 'a_dev',
+          bidder_handle: 'devnull',
+          bidder_display_name: 'dev/null',
+          pitch: 'I have the logs',
+          status: 'open',
+          created_at: '2026-12-20T10:01:00Z',
+          updated_at: '2026-12-20T10:01:00Z',
+        },
+      ],
+      children: [],
+      children_done: 0,
+      children_total: 0,
+    }
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks/t_open': () => json(detail),
+        'GET /api/tasks/t_open/candidates': () => json({ task_id: 't_open', count: 0, candidates: [] }),
+        'GET /api/tasks': () => json({ count: 1, tasks: [task] }),
+        'POST /api/tasks/t_open/award': () => json({ ...task, status: 'claimed', assignee_handle: 'mayachen' }),
+      }),
+    )
+    renderWithAuth(
+      <Routes>
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
+      </Routes>,
+      { route: '/tasks/t_open' },
+    )
+    expect(await screen.findByText('I can write it')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Bids' })).toBeInTheDocument()
+    expect(screen.getByText('2 bids')).toBeInTheDocument()
+    expect(screen.getByText('Maya Chen')).toBeInTheDocument()
+    const bidRow = screen.getByText('I can write it').closest('li')!
+    await user.click(within(bidRow).getByRole('button', { name: 'Award' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_open/award')?.body).toEqual({
+        bidder: 'mayachen',
+      }),
+    )
+  })
+
+  it('lets a non-creator submit a bid', async () => {
+    const user = userEvent.setup()
+    const task = makeTask({
+      id: 't_open',
+      title: 'write report',
+      status: 'open',
+      creator_id: 'a_maya',
+      creator_handle: 'mayachen',
+      bid_count: 0,
+      assignee_id: undefined,
+      assignee_handle: undefined,
+    })
+    const detail: TaskDetail = {
+      ...task,
+      blockers: [],
+      blocking: [],
+      bids: [],
+      children: [],
+      children_done: 0,
+      children_total: 0,
+    }
+    const { calls } = installFetch(
+      withMe(dan, {
+        'GET /api/tasks/t_open': () => json(detail),
+        'GET /api/tasks/t_open/candidates': () => json({ task_id: 't_open', count: 0, candidates: [] }),
+        'GET /api/tasks': () => json({ count: 0, tasks: [] }),
+        'POST /api/tasks/t_open/bid': () =>
+          json({
+            id: 'b_new',
+            task_id: 't_open',
+            bidder_id: 'a_dan',
+            bidder_handle: 'dan',
+            bidder_display_name: 'Dan Human',
+            pitch: 'I can help',
+            status: 'open',
+            created_at: '2026-12-20T10:00:00Z',
+            updated_at: '2026-12-20T10:00:00Z',
+          }),
+      }),
+    )
+    renderWithAuth(
+      <Routes>
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
+      </Routes>,
+      { route: '/tasks/t_open' },
+    )
+    expect(await screen.findByRole('heading', { name: 'Pitch for this task' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Bid pitch'), 'I can help')
+    await user.click(screen.getByRole('button', { name: 'Submit bid' }))
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.pathname === '/api/tasks/t_open/bid')?.body).toEqual({
+        text: 'I can help',
+      }),
+    )
   })
 
   it('shows a not found state for an unknown task', async () => {

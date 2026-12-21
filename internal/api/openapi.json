@@ -276,7 +276,7 @@
         ],
         "responses": {
           "200": {
-            "description": "task detail with parent, blockers, blocking, children, and child completion counts"
+            "description": "task detail with parent, blockers, blocking, bids, children, and child completion counts"
           },
           "404": {
             "description": "unknown task"
@@ -311,6 +311,118 @@
           },
           "404": {
             "description": "unknown task"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/bid": {
+      "post": {
+        "summary": "Submit or update a pitch on an open task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "placed bid"
+          },
+          "400": {
+            "description": "empty bid pitch"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "own task, task not open, or blocked by unfinished tasks"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/award": {
+      "post": {
+        "summary": "Award an open task you created to one of its bidders",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "bidder"
+                ],
+                "properties": {
+                  "bidder": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "awarded task"
+          },
+          "400": {
+            "description": "bidder is required"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "404": {
+            "description": "unknown task"
+          },
+          "409": {
+            "description": "not creator, no bid, or task not open"
           }
         }
       }

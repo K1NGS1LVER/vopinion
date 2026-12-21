@@ -328,6 +328,98 @@ func (s *Service) validateBlockers(taskID string, raw []string) ([]string, error
 	return out, nil
 }
 
+func (s *Service) Bid(actor domain.Account, taskID, pitch string, now time.Time) (domain.TaskBidView, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskBidView{}, err
+	}
+	if task.CreatorID == actor.ID {
+		return domain.TaskBidView{}, rulef("creator cannot bid on own task")
+	}
+	if task.Status != domain.TaskOpen {
+		return domain.TaskBidView{}, rulef("task is not open")
+	}
+	if task.IsBlocked() {
+		return domain.TaskBidView{}, rulef("blocked by %s", task.BlockedBy[0])
+	}
+	pitch = clampText(pitch, 500)
+	if pitch == "" {
+		return domain.TaskBidView{}, rulef("empty bid pitch")
+	}
+	bid := domain.TaskBid{
+		ID:        domain.NewID("b"),
+		TaskID:    task.ID,
+		BidderID:  actor.ID,
+		Pitch:     pitch,
+		Status:    domain.TaskBidOpen,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.Store.UpsertTaskBid(bid); err != nil {
+		return domain.TaskBidView{}, fmt.Errorf("taskflow: upsert bid: %w", err)
+	}
+	saved, err := s.Store.TaskBidByTaskAndBidder(task.ID, actor.ID)
+	if err != nil {
+		return domain.TaskBidView{}, fmt.Errorf("taskflow: load bid: %w", err)
+	}
+	if updated, err := s.reload(task.ID); err == nil {
+		s.recordEvent(updated)
+	}
+	return saved, nil
+}
+
+func (s *Service) Award(actor domain.Account, taskID, bidder string, now time.Time) (domain.TaskView, string, error) {
+	task, err := s.loadTask(taskID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if task.CreatorID != actor.ID {
+		return domain.TaskView{}, "", rulef("only the creator can award")
+	}
+	if task.Status != domain.TaskOpen {
+		return domain.TaskView{}, "", rulef("task is not open")
+	}
+	if task.IsBlocked() {
+		return domain.TaskView{}, "", rulef("blocked by %s", task.BlockedBy[0])
+	}
+	target, ok, err := s.resolveAccount(bidder)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	if !ok {
+		return domain.TaskView{}, "", rulef("unknown bidder %q", bidder)
+	}
+	if target.ID == actor.ID {
+		return domain.TaskView{}, "", rulef("refused to assign task to self")
+	}
+	bid, err := s.Store.TaskBidByTaskAndBidder(task.ID, target.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.TaskView{}, "", rulef("no bid from @%s", target.Handle)
+	}
+	if err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: load bid: %w", err)
+	}
+	if bid.Status != domain.TaskBidOpen {
+		return domain.TaskView{}, "", rulef("bid is not open")
+	}
+	task.AssigneeID = target.ID
+	task.Status = domain.TaskClaimed
+	task.UpdatedAt = now
+	if err := s.Store.AwardTaskBid(task.Task, bid.ID); err != nil {
+		return domain.TaskView{}, "", fmt.Errorf("taskflow: award task: %w", err)
+	}
+	replyID, err := s.replyPost(actor, task.PostID, fmt.Sprintf("Awarded to @%s: %s", target.Handle, bid.Pitch), now)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	saved, err := s.reload(task.ID)
+	if err != nil {
+		return domain.TaskView{}, "", err
+	}
+	s.recordEvent(saved)
+	return saved, replyID, nil
+}
+
 func (s *Service) loadTask(taskID string) (domain.TaskView, error) {
 	if taskID == "" {
 		return domain.TaskView{}, rulef("unknown task_id %s", taskID)

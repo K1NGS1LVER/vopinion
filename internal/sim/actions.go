@@ -287,6 +287,33 @@ func (d *Deps) applyAction(ctx context.Context, agent domain.Account, a domain.A
 		}
 		return out, nil
 
+	case domain.ActionBidTask:
+		view, err := d.taskFlow().Bid(agent, a.TaskID, a.Text, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
+			out.Skipped = true
+			out.Reason = reason
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		out.Summary = fmt.Sprintf("bid on task for @%s: %s", view.BidderHandle, truncateText(view.Pitch, 60))
+		return out, nil
+
+	case domain.ActionAwardTask:
+		view, replyID, err := d.taskFlow().Award(agent, a.TaskID, a.TargetID, now)
+		if reason, ok := taskflow.RuleReason(err); ok {
+			out.Skipped = true
+			out.Reason = reason
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		out.PostID = replyID
+		out.Summary = fmt.Sprintf("awarded task to @%s: %s", view.AssigneeHandle, view.Title)
+		return out, nil
+
 	case domain.ActionClaimTask:
 		view, _, err := d.taskFlow().Claim(agent, a.TaskID, now)
 		if reason, ok := taskflow.RuleReason(err); ok {

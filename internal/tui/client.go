@@ -56,6 +56,7 @@ type Task struct {
 	Blocked        bool      `json:"blocked"`
 	BlockedBy      []string  `json:"blocked_by"`
 	Skills         []string  `json:"skills"`
+	BidCount       int       `json:"bid_count"`
 	Result         string    `json:"result"`
 	ReviewNote     string    `json:"review_note"`
 	Tick           int64     `json:"tick"`
@@ -196,6 +197,11 @@ func (c *Client) ReviewTask(id string, approve bool, note string) (Task, error) 
 
 func (c *Client) ReopenTask(id string) (Task, error) {
 	return c.taskAction(id, "reopen", nil)
+}
+
+func (c *Client) BidTask(id, text string) error {
+	u := c.Base + "/api/tasks/" + url.PathEscape(id) + "/bid?as=" + url.QueryEscape(c.Actor)
+	return c.postJSON(u, map[string]string{"text": text}, nil)
 }
 
 func (c *Client) taskAction(id, action string, body any) (Task, error) {

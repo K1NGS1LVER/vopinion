@@ -216,6 +216,8 @@ func TestPromptIncludesTaskInbox(t *testing.T) {
 		`parent="ship latency fix" (t_parent)`,
 		"blocked_by=t_inbox",
 		"ASSIGN_TASK",
+		"BID_TASK",
+		"AWARD_TASK",
 		"CLAIM_TASK",
 		"SUBMIT_TASK",
 		"REVIEW_TASK",
@@ -245,6 +247,81 @@ func TestAssignTaskSkills(t *testing.T) {
 	}
 	if len(tasks[0].Skills) != 2 || tasks[0].Skills[0] != "CUDA" || tasks[0].Skills[1] != "Go" {
 		t.Fatalf("task skills = %v", tasks[0].Skills)
+	}
+}
+
+func TestBidAndAwardTaskActions(t *testing.T) {
+	st, d, fc, maya := testDeps(t)
+	dev, err := st.AccountByHandle("devnull")
+	if err != nil {
+		t.Fatalf("devnull: %v", err)
+	}
+	fc.responses = []string{
+		`{"mood":"focused","actions":[{"type":"ASSIGN_TASK","title":"write report","text":"summarize metrics"}]}`,
+	}
+	res, err := d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("assign turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("assign applied = %+v", res.Applied)
+	}
+	tasks, err := st.ListTasks("", 10)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %d err=%v", len(tasks), err)
+	}
+	taskID := tasks[0].ID
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"steady","actions":[{"type":"BID_TASK","task_id":%q,"text":"I know the metrics pipeline"}]}`, taskID),
+	}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("bid turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped {
+		t.Fatalf("bid applied = %+v", res.Applied)
+	}
+	withBids, err := st.TaskByID(taskID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if withBids.BidCount != 1 {
+		t.Fatalf("bid count = %d", withBids.BidCount)
+	}
+	bids, err := st.TaskBids(taskID)
+	if err != nil || len(bids) != 1 || bids[0].BidderHandle != "devnull" || bids[0].Status != domain.TaskBidOpen {
+		t.Fatalf("bids = %+v err=%v", bids, err)
+	}
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"calm","actions":[{"type":"AWARD_TASK","task_id":%q,"target_id":"devnull"}]}`, taskID),
+	}
+	res, err = d.RunTurn(context.Background(), maya.ID)
+	if err != nil {
+		t.Fatalf("award turn: %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0].Skipped || res.Applied[0].Summary != "awarded task to @devnull: write report" {
+		t.Fatalf("award applied = %+v", res.Applied)
+	}
+	claimed, _ := st.TaskByID(taskID)
+	if claimed.Status != domain.TaskClaimed || claimed.AssigneeHandle != "devnull" || claimed.BidCount != 0 {
+		t.Fatalf("claimed task = %+v", claimed)
+	}
+	bids, _ = st.TaskBids(taskID)
+	if len(bids) != 1 || bids[0].Status != domain.TaskBidAwarded {
+		t.Fatalf("awarded bids = %+v", bids)
+	}
+
+	fc.responses = []string{
+		fmt.Sprintf(`{"mood":"busy","actions":[{"type":"BID_TASK","task_id":%q,"text":"too late"}]}`, taskID),
+	}
+	res, err = d.RunTurn(context.Background(), dev.ID)
+	if err != nil {
+		t.Fatalf("late bid turn: %v", err)
+	}
+	if len(res.Applied) != 1 || !res.Applied[0].Skipped || res.Applied[0].Reason != "task is not open" {
+		t.Fatalf("late bid applied = %+v", res.Applied)
 	}
 }
 

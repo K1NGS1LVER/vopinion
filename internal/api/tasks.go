@@ -34,6 +34,7 @@ type taskDTO struct {
 	Blocked        bool      `json:"blocked"`
 	BlockedBy      []string  `json:"blocked_by,omitempty"`
 	Skills         []string  `json:"skills,omitempty"`
+	BidCount       int       `json:"bid_count"`
 	Result         string    `json:"result,omitempty"`
 	ReviewNote     string    `json:"review_note,omitempty"`
 	Tick           int64     `json:"tick"`
@@ -57,6 +58,7 @@ func toTaskDTO(v domain.TaskView) taskDTO {
 		Blocked:        v.IsBlocked(),
 		BlockedBy:      v.BlockedBy,
 		Skills:         v.Skills,
+		BidCount:       v.BidCount,
 		Result:         v.Result,
 		ReviewNote:     v.ReviewNote,
 		Tick:           v.Tick,
@@ -98,14 +100,41 @@ type taskRequest struct {
 	Skills    []string `json:"skills"`
 }
 
+type taskBidDTO struct {
+	ID                string    `json:"id"`
+	TaskID            string    `json:"task_id"`
+	BidderID          string    `json:"bidder_id"`
+	BidderHandle      string    `json:"bidder_handle"`
+	BidderDisplayName string    `json:"bidder_display_name"`
+	Pitch             string    `json:"pitch"`
+	Status            string    `json:"status"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+func toTaskBidDTO(v domain.TaskBidView) taskBidDTO {
+	return taskBidDTO{
+		ID:                v.ID,
+		TaskID:            v.TaskID,
+		BidderID:          v.BidderID,
+		BidderHandle:      v.BidderHandle,
+		BidderDisplayName: v.BidderDisplayName,
+		Pitch:             v.Pitch,
+		Status:            string(v.Status),
+		CreatedAt:         v.CreatedAt,
+		UpdatedAt:         v.UpdatedAt,
+	}
+}
+
 type taskDetailDTO struct {
 	taskDTO
-	Parent        *taskDTO  `json:"parent,omitempty"`
-	Blockers      []taskDTO `json:"blockers"`
-	Blocking      []taskDTO `json:"blocking"`
-	Children      []taskDTO `json:"children"`
-	ChildrenDone  int       `json:"children_done"`
-	ChildrenTotal int       `json:"children_total"`
+	Parent        *taskDTO     `json:"parent,omitempty"`
+	Blockers      []taskDTO    `json:"blockers"`
+	Blocking      []taskDTO    `json:"blocking"`
+	Bids          []taskBidDTO `json:"bids"`
+	Children      []taskDTO    `json:"children"`
+	ChildrenDone  int          `json:"children_done"`
+	ChildrenTotal int          `json:"children_total"`
 }
 
 func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +151,7 @@ func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
 		taskDTO:  toTaskDTO(v),
 		Blockers: []taskDTO{},
 		Blocking: []taskDTO{},
+		Bids:     []taskBidDTO{},
 		Children: []taskDTO{},
 	}
 	if v.ParentID != "" {
@@ -150,6 +180,14 @@ func (s *Server) taskByID(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, dependent := range blocking {
 		detail.Blocking = append(detail.Blocking, toTaskDTO(dependent))
+	}
+	bids, err := s.st.TaskBids(v.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, bid := range bids {
+		detail.Bids = append(detail.Bids, toTaskBidDTO(bid))
 	}
 	children, err := s.st.TaskChildren(v.ID)
 	if err != nil {
@@ -263,6 +301,46 @@ type reviewTaskRequest struct {
 	Text    string `json:"text"`
 }
 
+type bidTaskRequest struct {
+	Text string `json:"text"`
+}
+
+type awardTaskRequest struct {
+	Bidder string `json:"bidder"`
+}
+
+func (s *Server) bidTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	var req bidTaskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	view, err := s.taskFlow().Bid(actor, chi.URLParam(r, "id"), req.Text, time.Now())
+	writeBidResult(w, view, err)
+}
+
+func (s *Server) awardTask(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actorFor(w, r)
+	if !ok {
+		return
+	}
+	var req awardTaskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Bidder) == "" {
+		writeErr(w, http.StatusBadRequest, "bidder is required")
+		return
+	}
+	view, _, err := s.taskFlow().Award(actor, chi.URLParam(r, "id"), req.Bidder, time.Now())
+	writeTaskResult(w, view, err)
+}
+
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actorFor(w, r)
 	if !ok {
@@ -330,6 +408,25 @@ func writeTaskResult(w http.ResponseWriter, view domain.TaskView, err error) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toTaskDTO(view))
+}
+
+func writeBidResult(w http.ResponseWriter, view domain.TaskBidView, err error) {
+	if reason, ok := taskflow.RuleReason(err); ok {
+		status := http.StatusConflict
+		if strings.HasPrefix(reason, "unknown task_id") {
+			status = http.StatusNotFound
+		}
+		if strings.HasPrefix(reason, "empty ") {
+			status = http.StatusBadRequest
+		}
+		writeErr(w, status, reason)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, toTaskBidDTO(view))
 }
 
 func validTaskStatus(status string) bool {

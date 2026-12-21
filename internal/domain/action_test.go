@@ -36,6 +36,10 @@ func TestActionValidate(t *testing.T) {
 		{"submit task no text", Action{Type: ActionSubmitTask, TaskID: "t1"}, true},
 		{"review task ok", Action{Type: ActionReviewTask, TaskID: "t1", Approve: boolPtr(true)}, false},
 		{"review task no approve", Action{Type: ActionReviewTask, TaskID: "t1"}, true},
+		{"bid task ok", Action{Type: ActionBidTask, TaskID: "t1", Text: "I can do it"}, false},
+		{"bid task no text", Action{Type: ActionBidTask, TaskID: "t1"}, true},
+		{"award task ok", Action{Type: ActionAwardTask, TaskID: "t1", TargetID: "mayachen"}, false},
+		{"award task no bidder", Action{Type: ActionAwardTask, TaskID: "t1"}, true},
 		{"do nothing", Action{Type: ActionDoNothing}, false},
 		{"unknown", Action{Type: "SHILL_COIN"}, true},
 	}
@@ -69,8 +73,8 @@ func TestDecisionValidate(t *testing.T) {
 
 func TestTwitterPresetIsCopy(t *testing.T) {
 	preset := TwitterPreset()
-	if len(preset) != 12 {
-		t.Fatalf("preset len = %d, want 12", len(preset))
+	if len(preset) != 14 {
+		t.Fatalf("preset len = %d, want 14", len(preset))
 	}
 	preset[0] = "MUTATED"
 	if TwitterPreset()[0] == "MUTATED" {

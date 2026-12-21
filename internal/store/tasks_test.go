@@ -399,3 +399,58 @@ func TestTaskSkillsAndCandidates(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskBidsAndNotifications(t *testing.T) {
+	st := openTest(t)
+	if err := Seed(st); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	dan, err := st.AccountByHandle("dan")
+	if err != nil {
+		t.Fatalf("dan: %v", err)
+	}
+	maya, err := st.AccountByHandle("mayachen")
+	if err != nil {
+		t.Fatalf("maya: %v", err)
+	}
+	now := time.Now()
+	task := domain.Task{ID: "t_open", CreatorID: dan.ID, Title: "write report", Status: domain.TaskOpen, CreatedAt: now}
+	if err := st.CreateTask(task); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if err := st.UpsertTaskBid(domain.TaskBid{
+		ID: "b_1", TaskID: task.ID, BidderID: maya.ID, Pitch: "first pitch",
+		Status: domain.TaskBidOpen, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("bid: %v", err)
+	}
+	got, err := st.TaskByID(task.ID)
+	if err != nil || got.BidCount != 1 {
+		t.Fatalf("task bid count = %+v err=%v", got, err)
+	}
+	notifs, err := st.TaskNotifications(dan.ID, 10)
+	if err != nil {
+		t.Fatalf("notifications: %v", err)
+	}
+	if len(notifs) != 1 || notifs[0].ID != task.ID || notifs[0].BidCount != 1 {
+		t.Fatalf("bid notifications = %+v", notifs)
+	}
+	bid, err := st.TaskBidByTaskAndBidder(task.ID, maya.ID)
+	if err != nil || bid.BidderHandle != "mayachen" || bid.Pitch != "first pitch" {
+		t.Fatalf("bid view = %+v err=%v", bid, err)
+	}
+	got.AssigneeID = maya.ID
+	got.Status = domain.TaskClaimed
+	got.UpdatedAt = now
+	if err := st.AwardTaskBid(got.Task, bid.ID); err != nil {
+		t.Fatalf("award: %v", err)
+	}
+	bid, err = st.TaskBidByTaskAndBidder(task.ID, maya.ID)
+	if err != nil || bid.Status != domain.TaskBidAwarded {
+		t.Fatalf("awarded bid = %+v err=%v", bid, err)
+	}
+	got, err = st.TaskByID(task.ID)
+	if err != nil || got.Status != domain.TaskClaimed || got.BidCount != 0 {
+		t.Fatalf("awarded task = %+v err=%v", got, err)
+	}
+}

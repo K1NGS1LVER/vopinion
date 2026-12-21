@@ -122,6 +122,7 @@ export interface Task {
   blocked?: boolean
   blocked_by?: string[]
   skills?: string[]
+  bid_count?: number
   result?: string
   review_note?: string
   tick: number
@@ -134,10 +135,23 @@ export interface TasksResponse {
   count: number
 }
 
+export interface TaskBid {
+  id: string
+  task_id: string
+  bidder_id: string
+  bidder_handle: string
+  bidder_display_name: string
+  pitch: string
+  status: 'open' | 'awarded' | 'lost'
+  created_at: string
+  updated_at: string
+}
+
 export interface TaskDetail extends Task {
   parent?: Task
   blockers: Task[]
   blocking: Task[]
+  bids?: TaskBid[]
   children: Task[]
   children_done: number
   children_total: number

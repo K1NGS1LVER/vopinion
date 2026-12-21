@@ -42,10 +42,35 @@ type TaskView struct {
 	AssigneeHandle string
 	ParentTitle    string
 	MatchSkills    []string
+	BidCount       int
 }
 
 func (v TaskView) IsBlocked() bool {
 	return len(v.BlockedBy) > 0
+}
+
+type TaskBidStatus string
+
+const (
+	TaskBidOpen    TaskBidStatus = "open"
+	TaskBidAwarded TaskBidStatus = "awarded"
+	TaskBidLost    TaskBidStatus = "lost"
+)
+
+type TaskBid struct {
+	ID        string
+	TaskID    string
+	BidderID  string
+	Pitch     string
+	Status    TaskBidStatus
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type TaskBidView struct {
+	TaskBid
+	BidderHandle      string
+	BidderDisplayName string
 }
 
 type TaskCandidate struct {

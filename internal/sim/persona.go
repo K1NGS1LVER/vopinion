@@ -115,6 +115,9 @@ func UserPrompt(digest string, memories []Scored, tasks []domain.TaskView, now t
 			if len(t.Skills) > 0 {
 				fmt.Fprintf(&b, " skills=%s", strings.Join(t.Skills, ","))
 			}
+			if t.BidCount > 0 {
+				fmt.Fprintf(&b, " bids=%d", t.BidCount)
+			}
 			if t.Status == domain.TaskSubmitted && t.Result != "" {
 				fmt.Fprintf(&b, " result=%q", truncateText(t.Result, 80))
 			}
@@ -142,6 +145,8 @@ Action types:
 - QUOTE_POST: {"type":"QUOTE_POST","post_id":"<id>","text":"..."}
 - FOLLOW: {"type":"FOLLOW","target_id":"<account id>"}
 - ASSIGN_TASK: {"type":"ASSIGN_TASK","target_id":"<assignee handle, omit for open task>","title":"...","text":"...","task_id":"<optional parent task id>","blocked_by":["<optional task ids that must be done first>"],"skills":["<optional required skills>"]}
+- BID_TASK: {"type":"BID_TASK","task_id":"<open task id>","text":"pitch"}
+- AWARD_TASK: {"type":"AWARD_TASK","task_id":"<open task id you created>","target_id":"<bidder handle>"}
 - CLAIM_TASK: {"type":"CLAIM_TASK","task_id":"<open task id>"}
 - SUBMIT_TASK: {"type":"SUBMIT_TASK","task_id":"<your claimed task id>","text":"result"}
 - REVIEW_TASK: {"type":"REVIEW_TASK","task_id":"<submitted task id you created>","approve":true,"text":"note"}
@@ -154,6 +159,7 @@ Rules:
 - Only use task_id values from Tasks. Never assign a task to yourself. At most one task action per turn.
 - Claim or submit only tasks marked ready. If a task shows blocked_by, wait until those tasks are done.
 - Prefer tasks whose skills match your knowledge.
+- Bid only on open tasks you did not create; only creators award a bid.
 - Doing nothing is normal. Do not manufacture engagement.
 `)
 	return b.String()

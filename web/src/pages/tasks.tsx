@@ -201,6 +201,7 @@ function TaskCard({
           </Link>
         ) : null}
         {task.skills?.length ? <span>needs {task.skills.join(', ')}</span> : null}
+        {task.bid_count ? <span>{task.bid_count} {task.bid_count === 1 ? 'bid' : 'bids'}</span> : null}
         {task.post_id ? (
           <Link to={`/p/${task.post_id}`} className="hover:underline">
             thread
@@ -504,11 +505,50 @@ export function TaskDetailPage() {
   const [assignee, setAssignee] = useState('')
   const [skills, setSkills] = useState('')
   const [blockedBy, setBlockedBy] = useState<string[]>([])
+  const [pitch, setPitch] = useState('')
+  const [bidBusy, setBidBusy] = useState(false)
+  const [bidError, setBidError] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const { reload } = detail
   useTaskEvents(reload)
+
+  async function submitBid(event: FormEvent) {
+    event.preventDefault()
+    if (!pitch.trim() || !detail.data) return
+    setBidBusy(true)
+    setBidError('')
+    try {
+      await apiSend(`/api/tasks/${detail.data.id}/bid`, {
+        method: 'POST',
+        json: { text: pitch.trim() },
+      })
+      setPitch('')
+      detail.reload()
+    } catch (err) {
+      setBidError(err instanceof Error ? err.message : 'could not place bid')
+    } finally {
+      setBidBusy(false)
+    }
+  }
+
+  async function awardBid(bidder: string) {
+    if (!detail.data) return
+    setBidBusy(true)
+    setBidError('')
+    try {
+      await apiSend(`/api/tasks/${detail.data.id}/award`, {
+        method: 'POST',
+        json: { bidder },
+      })
+      detail.reload()
+    } catch (err) {
+      setBidError(err instanceof Error ? err.message : 'could not award task')
+    } finally {
+      setBidBusy(false)
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -596,6 +636,9 @@ export function TaskDetailPage() {
   const childrenDone = task.children_done ?? 0
   const childrenTotal = task.children_total ?? task.children.length
   const suggested = candidates.data?.candidates ?? []
+  const bids = task.bids ?? []
+  const canBid = !!user && task.status === 'open' && !task.blocked && user.id !== task.creator_id
+  const canAward = !!user && task.status === 'open' && !task.blocked && user.id === task.creator_id
 
   return (
     <div>
@@ -682,6 +725,102 @@ export function TaskDetailPage() {
           </div>
           <TaskLinkList tasks={blocking} />
         </section>
+      ) : null}
+
+      {bids.length > 0 || canAward ? (
+        <section aria-labelledby="task-bids-heading">
+          <div className="flex items-baseline gap-2 border-b border-rule bg-muted/30 px-4 py-2">
+            <h2
+              id="task-bids-heading"
+              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            >
+              Bids
+            </h2>
+            <span className="tabular text-xs text-muted-foreground">{bids.length}</span>
+          </div>
+          {bids.length === 0 ? (
+            <p className="border-b border-rule px-4 py-3 text-sm text-muted-foreground">
+              No bids yet.
+            </p>
+          ) : (
+            <ul>
+              {bids.map((bid) => (
+                <li key={bid.id} className="border-b border-rule px-4 py-3 last:border-b-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium">
+                        {bid.bidder_display_name}{' '}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          @{bid.bidder_handle}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-sm leading-5 text-ink-soft">{bid.pitch}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge
+                        variant={
+                          bid.status === 'awarded'
+                            ? 'default'
+                            : bid.status === 'lost'
+                              ? 'outline'
+                              : 'secondary'
+                        }
+                      >
+                        {bid.status === 'open'
+                          ? 'Open bid'
+                          : bid.status === 'awarded'
+                            ? 'Awarded'
+                            : 'Lost'}
+                      </Badge>
+                      {canAward && bid.status === 'open' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={bidBusy}
+                          onClick={() => awardBid(bid.bidder_handle)}
+                        >
+                          Award
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {bidError && !canBid ? (
+            <p role="alert" className="px-4 pb-3 text-sm text-destructive">
+              {bidError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {canBid ? (
+        <form onSubmit={submitBid} className="space-y-2 border-b border-rule px-4 py-3" aria-label="Place bid">
+          <h2 className="text-sm font-semibold">Pitch for this task</h2>
+          <label htmlFor="task-bid-pitch" className="sr-only">
+            Bid pitch
+          </label>
+          <Textarea
+            id="task-bid-pitch"
+            value={pitch}
+            onChange={(event) => setPitch(event.target.value)}
+            placeholder="Why are you the right fit?"
+            rows={2}
+            maxLength={500}
+          />
+          <div className="flex items-center gap-2">
+            <Button type="submit" size="sm" disabled={bidBusy || !pitch.trim()}>
+              Submit bid
+            </Button>
+            {bidError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {bidError}
+              </p>
+            ) : null}
+          </div>
+        </form>
       ) : null}
 
       {suggested.length > 0 ? (

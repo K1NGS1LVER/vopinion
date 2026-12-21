@@ -405,6 +405,13 @@ func (m Model) taskBlock(t Task, w int, selected bool) []string {
 	if len(t.Skills) > 0 {
 		meta += " · needs " + strings.Join(t.Skills, ", ")
 	}
+	if t.BidCount > 0 {
+		label := "bids"
+		if t.BidCount == 1 {
+			label = "bid"
+		}
+		meta += fmt.Sprintf(" · %d %s", t.BidCount, label)
+	}
 	if !t.UpdatedAt.IsZero() {
 		meta += " · " + age(t.UpdatedAt)
 	}
@@ -571,7 +578,7 @@ func (m Model) hints() string {
 	case tabSim:
 		return "space pause/resume · . step · R refresh · 1-6 nav · t theme · q quit"
 	case tabTasks:
-		return "j/k move · enter thread · c claim · s submit · a accept · x reject · o reopen · R refresh · 1-6 nav · q quit"
+		return "j/k move · enter thread · c claim · b bid · s submit · a accept · x reject · o reopen · R refresh · 1-6 nav · q quit"
 	default:
 		return base + " · 1-6 nav · tab next · t theme · q quit"
 	}
@@ -589,6 +596,8 @@ func (m Model) composerBox(w int) string {
 		}
 	case "task-submit":
 		title = "Submit result"
+	case "task-bid":
+		title = "Pitch for task"
 	}
 	count := fmt.Sprintf("%d/%d", len([]rune(m.WriteText)), m.writeLimit())
 	counter := th.mutedStyle().Render(count)
